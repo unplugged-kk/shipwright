@@ -14,16 +14,23 @@ if a required check fails.
 ### `init`
 Create an empty store at `--store` / `SHIPWRIGHT_STORE` / `./.shipwright`.
 
-### `task`
-| Subcommand | Purpose |
-|---|---|
-| `create <title> [--scope PATH]...` | record a manual task and its allowed file scope |
-| `list` | list tasks |
-| `show <id>` | one task with state, scope and evidence references |
-| `set <id> ...` | adjust an operator-owned field |
+### Manual tracker: `task`, `approve`, `reject`, `report`, `status`
 
-### `approve` / `reject`
-Resolve a pending gate and advance, or mark the task `FAILED`.
+These belong to the **manual tracker** that predates the managed lifecycle. They still work
+and keep their exit codes, but each prints a one-time deprecation notice naming the managed
+replacement. New work should use `mandate` + `supervisor`; use `worker`, `metrics`, `costs`
+and `trace` for inspection.
+
+| Command | Managed replacement named by the notice |
+|---|---|
+| `task` | `plan`, `worker` |
+| `approve` | `plan approve`, `deliver approve` |
+| `reject` | `run cancel` |
+| `report` | `inspect status`, `inspect metrics` |
+| `status` | `inspect status` |
+
+`SHIPWRIGHT_NO_DEPRECATION=1` (or `0`/`false`/empty to keep them on) silences the notices.
+The supported inspection commands are `worker list`/`show`, `metrics`, `costs` and `trace`.
 
 ### `report` / `status`
 `report` prints an observability-style summary from the local store; `status` prints

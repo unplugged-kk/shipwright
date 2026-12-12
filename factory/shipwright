@@ -1261,6 +1261,8 @@ FACTORY_VERBS = {
 
 # The manual tracker predates the managed lifecycle. It keeps working and keeps its
 # exit codes; it only announces what to use instead.
+# The manual tracker predates the managed lifecycle. These commands keep working and
+# warn once, naming the managed replacement. `SHIPWRIGHT_NO_DEPRECATION=1` silences them.
 DEPRECATED_COMMANDS = {
     "task": ("plan", "worker"),
     "approve": ("plan approve", "deliver approve"),
@@ -1455,7 +1457,7 @@ def main(argv: list[str] | None = None) -> None:
         deprecation(f"'{args.cmd}' is deprecated: it belongs to the manual tracker, which "
                     f"the managed lifecycle supersedes; use 'shipwright factory {replacements[0]}'"
                     + (f" or 'shipwright factory {replacements[1]}'" if len(replacements) > 1 else "")
-                    + " (docs/pi-software-factory/operations/COMMANDS.md)")
+                    + " (docs/CLI_REFERENCE.md)")
     if args.cmd == "doctor":
         print(json.dumps(doctor_report(), indent=2, sort_keys=True))
         return
