@@ -33,6 +33,18 @@ jobs:
           python -B factory/test-shipwright-cli.py
       - name: documentation links
         run: python -B tools/check_docs.py
+      - name: secret scan
+        run: |
+          # Fail on credential-shaped strings outside the redaction patterns in source.
+          if grep -rniE '(ghp_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{20,}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)' \
+               --exclude-dir=.git . ; then
+            echo "credential-shaped string found"; exit 1
+          fi
+      - name: packaging smoke test (standalone clone)
+        run: |
+          ./bin/shipwright doctor
+          SHIPWRIGHT_STORE="$RUNNER_TEMP/store" ./bin/shipwright init
+          SHIPWRIGHT_STORE="$RUNNER_TEMP/store" ./bin/shipwright repo list >/dev/null
       - name: doctor (no network, no model calls)
         run: ./bin/shipwright doctor
 
@@ -46,6 +58,9 @@ jobs:
           python-version: '3.11'
       - name: install bubblewrap
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # Some newer Ubuntu runners restrict unprivileged user namespaces via AppArmor, which
+      # makes bwrap fail with a uid-map error. If that happens, the containment suite fails
+      # by design: the platform is not qualified, and a refusal is the correct outcome.
       - name: containment tests
         run: python -B factory/test-shipwright-sandbox.py
       - name: journal fault injection

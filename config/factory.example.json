@@ -1,12 +1,14 @@
 {
-  "$comment": "Example local settings. Nothing here authenticates: Shipwright reads no credentials from this file.",
-  "store": "./.shipwright",
-  "runtime": "./.shipwright/runtime",
-  "routes": "./config/routes.example.json",
-  "max_diff_bytes": 200000,
-  "lock_timeout_seconds": 120,
-  "notes": [
-    "Every route above is disabled; enable one only after its entitlement is verified.",
-    "The store, runtime and evidence directories are local state; never commit them."
-  ]
+  "$comment": [
+    "Example local settings. Only the keys the code actually honours are listed.",
+    "There is no config file loader for these values: set them as environment variables",
+    "(see docs/CONFIGURATION.md). This file is a reference sheet, not a runtime input."
+  ],
+  "SHIPWRIGHT_STORE": "./.shipwright",
+  "SHIPWRIGHT_RUNTIME": "./.shipwright/runtime",
+  "SHIPWRIGHT_ROUTES": "./config/routes.example.json",
+  "SHIPWRIGHT_PI_BIN": "/usr/local/bin/pi",
+  "SHIPWRIGHT_PERMITTED_ACCOUNT": "",
+  "SHIPWRIGHT_MAX_DIFF_BYTES": 200000,
+  "SHIPWRIGHT_LOCK_TIMEOUT": 120
 }

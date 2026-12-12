@@ -5,7 +5,7 @@
 | Component | Minimum | Notes |
 |---|---|---|
 | Python | 3.11 | standard library only; no `pip install` needed |
-| Git | 2.30 | worktrees and `-C` semantics |
+| Git | 2.31 | `rev-parse --path-format=absolute` and worktrees |
 | Bubblewrap (`bwrap`) | 0.6 | candidate-test containment; Linux only |
 | Agent harness | Pi | default and only qualified harness |
 | OS | Linux | qualified for sandboxed verification |

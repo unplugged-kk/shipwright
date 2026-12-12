@@ -6,12 +6,13 @@ than degrading.
 ## What to run in CI
 
 ```bash
-./bin/shipwright doctor --require-containment   # fail fast on an unsupported runner
+./bin/shipwright doctor    # environment report; exits 1 if a required check fails
 make check                                       # imports, offline suites, doc links
 ```
 
-`--require-containment` is the flag that turns "this runner has no sandbox" into a clean
-refusal instead of a surprise.
+`--require-containment` is a hard, unconditional gate: every invocation refuses, so a job
+that runs *through* the factory cannot execute at all. Use it where the guarantee you want
+is "nothing runs", not where you want to run.
 
 ## Recommended job shape
 
@@ -42,8 +43,9 @@ one bounded stage:
 ```bash
 export SHIPWRIGHT_STORE="$RUNNER_TEMP/shipwright-store"
 ./bin/shipwright init
-./bin/shipwright repo add target "$GITHUB_WORKSPACE" --profile ./.shipwright-profile.json
-./bin/shipwright supervisor run --max-stages 1
+./tools/make_profile.py --identity target --path "$GITHUB_WORKSPACE" > /tmp/target.json
+./bin/shipwright repo add target "$GITHUB_WORKSPACE" /tmp/target.json
+./bin/shipwright supervisor run <mandate-id> --iterations 1
 ```
 
 Keep the store as a CI artifact if you want the evidence; never commit it.

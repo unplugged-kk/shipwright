@@ -34,8 +34,11 @@ provider exposes no supported, machine-readable entitlement interface, the hones
 | Codex adapter | `unavailable` — an OAuth login is not billing evidence |
 | Everything else | disabled in the shipped example configuration |
 
-The project ships **no working credentials and no personal subscription details**. The
-example routing file has placeholder accounts and every route disabled.
+The project ships **no working credentials and no personal subscription details**.
+`config/routes.example.json` is disabled with a placeholder account, and the built-in
+default declares both shipped adapters enabled *only* so their refusal is visible: each
+refuses at preflight. An account is additionally gated by `SHIPWRIGHT_PERMITTED_ACCOUNT`,
+which is empty by default, so nothing can be billed without an operator setting it.
 
 ## What Shipwright will never do
 

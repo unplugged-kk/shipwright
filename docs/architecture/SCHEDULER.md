@@ -1,7 +1,8 @@
 # Scheduler
 
 The scheduler is a bounded, single-pass reserve loop. It is not a daemon: `supervisor run`
-reserves at most `--max-stages N` stages and returns.
+reserves the stages of one mandate and returns (`--iterations N` bounds how many passes
+it makes; there is no unbounded loop and no daemon).
 
 ## Reservation order
 

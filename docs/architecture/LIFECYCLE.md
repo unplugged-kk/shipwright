@@ -5,31 +5,51 @@ journal; the projection is rebuilt by replay.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> CREATED
-  CREATED --> BLOCKED: scope/plan incomplete
-  CREATED --> REVIEW_PENDING: plan approved
-  BLOCKED --> RETRY_PENDING: retry-blocked
-  RETRY_PENDING --> REVIEW_PENDING
-  REVIEW_PENDING --> RUNNING: reserved
-  RUNNING --> REVIEW_PENDING: attempt failed
-  RUNNING --> REVIEWING: reviewer reserved
-  REVIEWING --> REVIEW_PENDING: changes requested
-  REVIEWING --> DELIVERY_READY: approved at exact SHA
-  REVIEWING --> STALE: commit moved
-  DELIVERY_READY --> COMPLETED: delivery approved
-  DELIVERY_READY --> STALE: commit moved
-  REVIEWING --> RECOVERY_REQUIRED: unproven stop
-  RUNNING --> RECOVERY_REQUIRED: unproven stop
-  RUNNING --> CANCEL_REQUESTED: cancel
+  CREATED --> DISPATCHED
+  CREATED --> BLOCKED
+  CREATED --> CANCELLED
+  DISPATCHED --> RUNNING
+  DISPATCHED --> BLOCKED
+  DISPATCHED --> FAILED
+  DISPATCHED --> RETRY_PENDING
+  DISPATCHED --> CANCEL_REQUESTED
+  DISPATCHED --> RECOVERY_REQUIRED
+  RUNNING --> REVIEW_PENDING
+  RUNNING --> BLOCKED
+  RUNNING --> FAILED
+  RUNNING --> RETRY_PENDING
+  RUNNING --> CANCEL_REQUESTED
+  RUNNING --> RECOVERY_REQUIRED
+  REVIEW_PENDING --> REVIEWING
+  REVIEW_PENDING --> BLOCKED
+  REVIEW_PENDING --> CANCELLED
+  REVIEWING --> FAILED
+  REVIEWING --> BLOCKED
+  REVIEWING --> RETRY_PENDING
+  REVIEWING --> REVIEW_PENDING
+  REVIEWING --> DELIVERY_READY
+  REVIEWING --> CANCEL_REQUESTED
+  REVIEWING --> RECOVERY_REQUIRED
+  DELIVERY_READY --> COMPLETED
+  DELIVERY_READY --> STALE
+  DELIVERY_READY --> CANCELLED
+  RETRY_PENDING --> DISPATCHED
+  RETRY_PENDING --> BLOCKED
+  RETRY_PENDING --> CANCELLED
   CANCEL_REQUESTED --> CANCELLED
   CANCEL_REQUESTED --> RECOVERY_REQUIRED
-  RECOVERY_REQUIRED --> RETRY_PENDING: confirm-stopped --retry
-  RECOVERY_REQUIRED --> CANCELLED: confirm-stopped
+  RECOVERY_REQUIRED --> CANCELLED
+  RECOVERY_REQUIRED --> REVIEW_PENDING
+  RECOVERY_REQUIRED --> RETRY_PENDING
+  BLOCKED --> RETRY_PENDING
+  BLOCKED --> CANCELLED
+  COMPLETED --> STALE
+  [*] --> CREATED
 ```
 
-The diagram mirrors the transition table in `factory/shipwright_flow.py`. Every state
-shown (`RETRY_PENDING`, `STALE`, `FAILED`, `DISPATCHED`, `CANCEL_REQUESTED`) exists in
-that table; if the code and this diagram disagree, the code is authoritative.
+This diagram is generated from `TRANSITIONS` in `factory/shipwright_flow.py` — every edge
+above exists in that table, and no edge exists that is not in it. If you change a
+transition, update both.
 
 ## Gates in order
 

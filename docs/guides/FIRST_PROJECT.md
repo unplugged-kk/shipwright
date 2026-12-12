@@ -7,7 +7,8 @@ entitlement is verified (otherwise stop at step 3 — those steps are offline).
 ## 1. Register the target repository
 
 ```bash
-shipwright repo add notes /path/to/notes-app --profile ./my-profile.json
+tools/make_profile.py --identity notes --path /path/to/notes-app > notes-profile.json
+shipwright repo add notes /path/to/notes-app notes-profile.json
 shipwright repo show notes
 ```
 
@@ -18,18 +19,19 @@ commands later is a deliberate act, not something a task can do.
 ## 2. Create the mandate
 
 ```bash
-shipwright mandate create "Add a --tag filter to the list command" \
-  --repo notes --scope src/list.py --scope tests/test_list.py
+shipwright mandate create notes.1 notes plan.json
 ```
 
-The scope is the only file set the task may change. Start small: one vertical slice that a
-user can observe, not a refactor.
+A mandate is created from a plan document: `plan.json` names the tasks, each with its own
+`scope` (the only file set that task may change), `tests`, `max_attempts` and `timeout`.
+Start small: one vertical slice a user can observe, not a refactor. Write the plan yourself
+or have Planner draft it (step 3) and review it before approving.
 
 ## 3. Plan (uses the route)
 
 ```bash
-shipwright mandate propose notes.1
-shipwright mandate show notes.1        # read the plan and its digest
+shipwright mandate propose notes.1 ...     # see `shipwright mandate propose --help`
+shipwright mandate show notes.1
 ```
 
 Scout reads the repository; Planner drafts a bounded plan. Both are recorded. If the
@@ -39,8 +41,11 @@ there is no fallback to another model.
 ## 4. Approve the plan
 
 ```bash
-shipwright mandate approve-plan notes.1
+shipwright mandate approve-plan notes.1 <plan_sha>
 ```
+
+The exact SHA is required: approval binds to the plan digest, so anything that rewrites the
+plan afterwards invalidates it.
 
 Approval binds to the **plan digest**. If anything rewrites the plan afterwards, approval
 no longer applies.
@@ -48,7 +53,7 @@ no longer applies.
 ## 5. One attempt
 
 ```bash
-shipwright supervisor run --max-stages 1
+shipwright supervisor run notes.1 --iterations 1     # add --allow-model-calls to dispatch
 shipwright worker list
 shipwright task show notes.1
 ```
@@ -62,7 +67,7 @@ attempt budget is finite.
 ```bash
 shipwright task show notes.1            # note the candidate commit
 shipwright supervisor authorize-tests notes.1 <commit>
-shipwright supervisor run --max-stages 1
+shipwright supervisor run notes.1 --iterations 1
 ```
 
 Verification runs the profile's commands inside Bubblewrap against materialised read-only
@@ -70,8 +75,8 @@ inputs and records the digests. If containment is unavailable, this step refuses
 
 ## 7. Independent review
 
-The Reviewer is reserved automatically after verification. It must use a different provider
-route and must approve the **exact commit**. "Changes requested" returns the task with the
+The Reviewer is reserved automatically after verification. It runs as a separate attempt and must approve the **exact commit**. Configure it on a
+different provider route. "Changes requested" returns the task with the
 verdict recorded.
 
 ## 8. Approve delivery

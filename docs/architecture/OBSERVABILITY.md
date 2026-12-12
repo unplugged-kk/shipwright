@@ -12,7 +12,7 @@ telemetry authority.
 | `shipwright worker list` / `show` | per-attempt launch record, exit, quiescence, failure kind |
 | `shipwright metrics` | derived counters |
 | `shipwright costs` | usage records by provider/role, where usage was reported |
-| `shipwright trace <task> --format json` | one task as local OTLP/JSON |
+| `shipwright trace <task>` | one task as local OTLP/JSON |
 | `shipwright supervisor progress` | report-only progress for the current attempt |
 
 ## Milestones

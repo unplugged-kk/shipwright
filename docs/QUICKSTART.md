@@ -28,79 +28,75 @@ The factory acts on **your** repository, not on itself:
 ```bash
 mkdir -p /tmp/hello-ship && cd /tmp/hello-ship
 git init -q -b main
-printf 'def greet(name):\n    return f"hello {name}"\n' > app.py
-printf 'from app import greet\nassert greet("world") == "hello world"\n' > test_app.py
-git add -A && git -c user.name=demo -c user.email=demo@example.invalid commit -qm "init"
+mkdir -p src tests
+printf 'def greet(name):\n    return f"hello {name}"\n' > src/app.py
+printf 'import sys; sys.path.insert(0, "src")\nfrom app import greet\nassert greet("world") == "hello world"\n' > tests/test_app.py
+printf 'all:\n\tpython3 tests/test_app.py\n' > Makefile
+git add -A && git -c user.name=demo -c user.email=demo@example.invalid commit -qm init
 ```
 
 ## 3. Register it
 
+A registration needs an observed profile. Generate one; do not hand-write it:
+
 ```bash
 cd /path/to/shipwright
-./bin/shipwright repo add hello /tmp/hello-ship --profile ./config/profile.example.json
-./bin/shipwright repo show hello
+./tools/make_profile.py --identity hello --path /tmp/hello-ship > /tmp/hello.json
+./bin/shipwright repo add hello /tmp/hello-ship /tmp/hello.json
+./bin/shipwright repo list
 ```
 
-The profile pins the label, canonical path, HEAD and the test commands the factory is
-allowed to run.
+The profile pins the path, the observed HEAD, the detected test command and the platform.
+Guessed facts are marked `"confidence": "low"` so you know what to check.
 
-## 4. Record a task
+## 4. Record a manual task and watch a gate refuse
 
 ```bash
-./bin/shipwright task create "Add a greeting for an empty name" --scope app.py
+./bin/shipwright task create "Add a greeting for an empty name" --id demo.1
 ./bin/shipwright task list
+./bin/shipwright approve demo.1     # no gate is pending -> refused, nothing advances
 ```
 
-`--scope` is the only file set the task may touch. Anything outside it is refused.
+A refusal is a real refusal: no state advances and no success line is printed. That is the
+property that makes the rest of the system trustworthy. (`task`/`approve` are the manual
+tracker; they print a deprecation notice naming the managed equivalent.)
 
-## 5. Watch a gate refuse
-
-```bash
-./bin/shipwright approve demo.1            # no plan proposed yet -> refused
-./bin/shipwright task show demo.1
-```
-
-A refusal is a real refusal: nothing is recorded as approved, and the task state does not
-advance. This is the property that makes the rest of the system trustworthy.
-
-## 6. Inspect the journal
+## 5. Inspect the journal
 
 ```bash
 ./bin/shipwright report
-./bin/shipwright trace demo.1 --format json > /tmp/trace.json
+./bin/shipwright trace demo.1
 ```
 
-`trace` exports one task from the **local journal**. It is correlation within this store,
-not a full execution timeline.
+`trace` exports one task from the **local journal**: correlation inside this store, not a
+full execution timeline.
 
-## 7. Recover after an interruption
+## 6. Recover after an interruption
 
 ```bash
-./bin/shipwright supervisor recover        # reconcile an interrupted run
+./bin/shipwright supervisor recover
 ./bin/shipwright supervisor status
 ```
 
-If an execution cannot be proven stopped, the repository keeps its custody hold and
-further dispatch is refused. Release requires evidence:
+If an execution cannot be proven stopped, the repository keeps its custody hold and further
+dispatch is refused. Release requires evidence:
 
 ```bash
 ./bin/shipwright supervisor confirm-stopped demo.1 <worker-id> --evidence ./inspection.txt
 ```
 
-The artifact is retained, its SHA-256 and your operator label are journaled, and the
-release is recorded as **operator-attested** — an attestation, not machine proof of
-absence.
+The artifact is retained, its SHA-256 and your operator label are journaled, and the release
+is recorded as **operator-attested** — an attestation, not machine proof of absence.
 
 ## 8. Model-backed work (separate, opt-in)
 
 A managed mandate needs a harness and a route whose entitlement is verified:
 
-```bash
-./bin/shipwright mandate create "Add greeting fallback" --repo hello --scope app.py
-./bin/shipwright mandate propose demo.1        # Scout + Planner (uses the route)
-./bin/shipwright mandate approve-plan demo.1   # human approval, by digest
-./bin/shipwright supervisor run --max-stages 1
-```
+A mandate is created from an approved plan document, so the shape is:
+`mandate create <id> <repository> <plan.json>`, then `propose`, then `approve-plan <id> <plan_sha>`,
+then `supervisor run <id> --allow-model-calls` (model calls require the explicit flag).
+`--iterations N` bounds a run; there is no `--max-stages`. See
+[`guides/FIRST_PROJECT.md`](guides/FIRST_PROJECT.md) for the ordering and the plan schema.
 
 There is **no fallback**: an unavailable route or unverified entitlement is a refusal, not
 a retry through another model. See

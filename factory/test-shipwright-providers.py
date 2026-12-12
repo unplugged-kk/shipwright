@@ -734,5 +734,27 @@ class ThirdProvider(unittest.TestCase):
                 self.assertNotIn('astra', route.model)
 
 
+class ExampleConfigs(unittest.TestCase):
+    """The example configuration shipped to users must actually load."""
+
+    def test_example_routes_load_and_every_route_is_disabled(self):
+        root = Path(__file__).resolve().parent.parent
+        config = json.loads((root / 'config/routes.example.json').read_text())
+        registry = providers.Registry(config, source='config/routes.example.json')
+        self.assertTrue(registry.providers)
+        for route in registry.routes():
+            self.assertEqual(route.status, 'disabled',
+                             f'{route.role} (high_risk={route.high_risk}) must ship disabled')
+        self.assertTrue(registry.accounts)
+
+    def test_example_profile_shape_matches_the_generator(self):
+        root = Path(__file__).resolve().parent.parent
+        example = json.loads((root / 'config/profile.example.json').read_text())
+        self.assertIn('provenance', example)
+        self.assertEqual(set(example['provenance']),
+                         {'languages', 'build', 'test', 'ci', 'toolchain', 'security', 'operational'})
+        self.assertIn('<40-hex commit SHA of HEAD when observed>', example['observed_at'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

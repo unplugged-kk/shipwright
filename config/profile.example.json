@@ -1,9 +1,33 @@
 {
-  "$comment": "Example repository profile passed to `shipwright repo add`. Values are illustrative only.",
-  "label": "myapp",
-  "test_commands": [
-    ["python3", "-m", "unittest", "discover", "-s", "tests"]
+  "$comment": [
+    "Do NOT hand-write a profile: it must be pinned to a repository's current HEAD and",
+    "record provenance for every fact. Generate one instead:",
+    "",
+    "    tools/make_profile.py --identity myapp --path /path/to/myapp > myapp.json",
+    "    ./bin/shipwright repo add myapp /path/to/myapp myapp.json",
+    "",
+    "A generated profile looks like this (abridged):"
   ],
-  "timeout_seconds": 900,
-  "review_high_risk": false
+  "version": 1,
+  "identity": "myapp",
+  "path": "/absolute/path/to/myapp",
+  "default_branch": "main",
+  "observed_at": "<40-hex commit SHA of HEAD when observed>",
+  "platform": "ubuntu",
+  "languages": ["python"],
+  "build": { "command": "true" },
+  "test": { "command": "make check" },
+  "ci": { "required": ["make check"] },
+  "toolchain": { "declared_by": "operator" },
+  "security": { "secrets": "operator-managed; never in the repository or the journal" },
+  "operational": { "activation": "never performed by a factory run" },
+  "provenance": {
+    "languages":   { "source": "file extensions in the working tree", "method": "static-read", "confidence": "high" },
+    "build":       { "source": "no build system detected",              "method": "static-read", "confidence": "low" },
+    "test":        { "source": "detected from repository layout",        "method": "static-read", "confidence": "medium" },
+    "ci":          { "source": "repository layout probes",               "method": "static-read", "confidence": "low" },
+    "toolchain":   { "source": "operator declaration required",          "method": "owner",       "confidence": "low" },
+    "security":    { "source": "operator declaration required",          "method": "owner",       "confidence": "low" },
+    "operational": { "source": "operator declaration required",          "method": "owner",       "confidence": "low" }
+  }
 }

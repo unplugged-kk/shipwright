@@ -13,9 +13,16 @@ result. It is not the control plane, not the provider, and not the execution bac
 There is no compatibility shim that pretends an unimplemented harness works. An
 unqualified harness is a refusal, not a degraded run.
 
-## Contract (v1)
+## Contract (proposed design — not implemented)
 
-Every adapter must declare what it can actually do and refuse what it cannot.
+> **Status: design.** There is no adapter registry and no capability declaration in the
+> code today. The harness layer is two functions in `factory/shipwright_harness.py`, called
+> directly by `factory/shipwright_worker.py`. Adding a harness today means **modifying the
+> worker**, not registering an adapter. This section describes the contract a future adapter
+> should implement; treat it as a design target, not an extension point that exists.
+
+The intended contract: every adapter must declare what it can actually do and refuse what it
+cannot.
 
 | Area | Requirement |
 |---|---|

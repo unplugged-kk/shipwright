@@ -19,7 +19,7 @@ defensible; it is not signed.
 | Git boundary | environment/includes refused, filters neutralised, change detected and refused | immutability against a racing writer |
 | Custody | an unproven stop blocks every entry point until evidenced release | proof that a detached descendant is gone |
 | Approval gates | a model cannot approve a plan, tests or delivery | human infallibility |
-| Reviewer independence | a different route from the author must approve the exact SHA | correctness of the review |
+| Reviewer independence | a separate attempt from the author must approve the exact SHA (route separation is configuration, not enforced) | correctness of the review |
 | Journal | append-only, replayed, refusals recorded | tamper-evidence against the local operator |
 
 ## Attack paths considered

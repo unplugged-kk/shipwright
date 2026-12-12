@@ -5,7 +5,8 @@ allocated, and what "the exact candidate" means.
 
 ## Registration
 
-`shipwright repo add <label> <path> --profile FILE` records a versioned profile:
+`shipwright repo add <id> <path> <profile.json>` records a versioned profile (generate one
+with `tools/make_profile.py`, which observes the repository):
 
 - label and canonical path;
 - HEAD at approval time;

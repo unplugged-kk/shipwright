@@ -2,9 +2,13 @@
 
 ## Design
 
-The journal (`events.tsv` plus segments under `journal/`) is append-only, fsynced and
-replayed on every open. `tasks.tsv` and `gates.tsv` are projections: if they disagree with
-the journal, the journal wins and the projection is rebuilt.
+The store is a set of tables (`tasks.tsv`, `gates.tsv`, `events.tsv`) written
+transactionally: a command records the whole set of files it will change, writes them, then
+clears the record. An interrupted command is therefore reconciled on the next open rather
+than half-applied.
+
+`events.tsv` is append-only, and a managed task's state is a **fold over its events**
+(`replay`). If the projection and the event log disagree, the event log wins.
 
 Recovery is therefore cheap: there is no repair language to learn and no migration step
 for a normal upgrade. A journal that cannot be parsed is refused, not guessed at.

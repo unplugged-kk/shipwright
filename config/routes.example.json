@@ -1,20 +1,63 @@
 {
-  "$comment": "Example routing. Placeholder accounts and DISABLED routes only: no working credentials, no personal subscription data. Copy to your own path and set SHIPWRIGHT_ROUTES.",
-  "accounts": {
-    "example-included": {
-      "identity": "you@example.invalid",
-      "mechanism": "subscription",
-      "entitlement": "included-subscription"
+  "version": 1,
+  "providers": {
+    "example-cli": {
+      "adapter": "commandcode",
+      "description": "placeholder provider entry; the adapter name must exist in the registry",
+      "billing": "included-subscription",
+      "status": "disabled"
     }
   },
-  "models": {
-    "reviewer-model": { "provider": "example-cli", "model": "example-model", "account": "example-included" },
-    "worker-model":    { "provider": "example-cli", "model": "example-model", "account": "example-included" }
+  "accounts": {
+    "example-account": {
+      "provider": "example-cli",
+      "identity": "you@example.invalid",
+      "mechanism": "subscription"
+    }
   },
   "routes": {
-    "scout":    { "model": "worker-model",   "enabled": false },
-    "planner":  { "model": "worker-model",   "enabled": false },
-    "ship":     { "model": "worker-model",   "enabled": false },
-    "reviewer": { "model": "reviewer-model", "enabled": false }
-  }
+    "scout": {
+      "normal": {
+        "provider": "example-cli",
+        "account": "example-account",
+        "model": "example-model",
+        "status": "disabled",
+        "reason": "example configuration"
+      }
+    },
+    "planner": {
+      "normal": {
+        "provider": "example-cli",
+        "account": "example-account",
+        "model": "example-model",
+        "status": "disabled",
+        "reason": "example configuration"
+      }
+    },
+    "ship": {
+      "normal": {
+        "provider": "example-cli",
+        "account": "example-account",
+        "model": "example-model",
+        "status": "disabled",
+        "reason": "example configuration"
+      }
+    },
+    "reviewer": {
+      "normal": {
+        "provider": "example-cli",
+        "account": "example-account",
+        "model": "example-model",
+        "status": "disabled",
+        "reason": "example configuration"
+      }
+    }
+  },
+  "$comment": [
+    "Example routing configuration with every route DISABLED and placeholder accounts.",
+    "Schema: version 1, a providers map (adapter + billing class + status), an accounts map,",
+    "and routes keyed by role with optional 'normal' and 'high_risk' variants.",
+    "Copy this file, point SHIPWRIGHT_ROUTES at your copy, and enable a route only after its",
+    "entitlement is verified for your account. Nothing here authenticates anything."
+  ]
 }

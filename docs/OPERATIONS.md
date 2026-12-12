@@ -15,7 +15,7 @@ shipwright supervisor watch          # wait for the next notice, then exit
 ## Running stages
 
 ```bash
-shipwright supervisor run --max-stages 1   # bounded: never an unbounded loop
+shipwright supervisor run <id> --iterations 1   # bounded: never an unbounded loop
 ```
 
 `run` reserves one eligible stage at a time. It does not merge and does not deliver.

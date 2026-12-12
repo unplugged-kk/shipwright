@@ -2,14 +2,24 @@
 
 `shipwright [--store DIR] [--require-containment] <command> ...`
 
-`--require-containment` refuses to run at all unless an OS containment adapter is
-qualified. Use it in CI and on shared machines.
+`--require-containment` (a **global** flag, so it must precede the subcommand) is a hard,
+**unconditional** gate: every invocation refuses. No containment adapter is declared
+"qualified" in the registry sense, so the flag can never succeed by design. It exists so a
+CI job or shared machine can guarantee that the process will not execute anything:
+
+```bash
+shipwright --require-containment supervisor run demo.1   # always refuses, by design
+```
+
+Candidate-test containment is a different mechanism: verification uses Bubblewrap on Linux
+and refuses when it is unavailable. See
+[`architecture/EXECUTION_BACKENDS.md`](architecture/EXECUTION_BACKENDS.md).
 
 ## Commands
 
 ### `doctor`
-Environment and platform capability report as JSON. No network, no model calls. Exit 1
-if a required check fails.
+Environment and platform capability report as JSON. No network, no model calls, and **no
+side effects** (it does not create the store). Exit 1 if a required check fails.
 
 ### `init`
 Create an empty store at `--store` / `SHIPWRIGHT_STORE` / `./.shipwright`.
@@ -39,20 +49,23 @@ one-line counts.
 ### `repo`
 | Subcommand | Purpose |
 |---|---|
-| `add <label> <path> --profile FILE` | register a repository with a versioned profile |
-| `refresh <label> --profile FILE` | re-issue the profile at the current HEAD (same identity) |
+| `add <id> <path> <profile.json>` | register a repository with a versioned profile |
+| `refresh <id> <profile.json>` | re-issue the profile at the current HEAD (same identity) |
 | `list` / `show <label>` | inspect registrations |
 
 ### `mandate`
 | Subcommand | Purpose |
 |---|---|
-| `create <objective> --repo LABEL --scope PATH...` | start a managed mandate |
-| `propose <id>` | run Scout and Planner to draft a plan (uses the route) |
-| `show <id>` | mandate detail |
-| `approve-plan <id>` | human approval of the exact plan digest |
+| `create <id> <repository> <plan.json>` | record a managed mandate from a plan document |
+| `propose <id> <repository> <objective> --allow-model-calls` | run Scout and Planner to draft a plan |
+| `show <id>` | mandate detail, including the plan digest |
+| `approve-plan <id> <plan_sha>` | human approval bound to that exact digest |
+
+The plan document names each task's `scope` (the only paths it may change), `tests`,
+`max_attempts` and `timeout`. Model calls always require an explicit `--allow-model-calls`.
 
 ### `supervisor`
-`status`, `run --max-stages N`, `recover`, `brief`, `progress`, `wait-open`,
+`status`, `run <id> [--iterations N] [--allow-model-calls]`, `recover`, `brief`, `progress`, `wait-open`,
 `wait-resolve`, `wait-transfer`, `reconcile`, `watch`, `cancel`, `retry-blocked`,
 `confirm-stopped --evidence FILE`, `authorize-tests`, `approve-delivery`,
 `delivery-status`, `prepare-pr`, `monitor-pr`, `record-pr`.

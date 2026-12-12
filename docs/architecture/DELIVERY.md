@@ -27,7 +27,8 @@ sequenceDiagram
 ## Rules
 
 - Approval is by **exact SHA**. Approving a branch or "latest" is not supported.
-- The review verdict must be produced by a route different from the author's.
+- The review verdict must reference an identity different from the author; configure the
+  reviewer on a different provider route (not verified in code).
 - The gate re-verifies at delivery time; it does not trust an earlier `DELIVERY_READY`.
 - A Git security refusal at this gate is typed (`git_configuration_refused`) and recorded;
   delivery does not proceed.

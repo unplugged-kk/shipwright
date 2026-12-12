@@ -13,7 +13,8 @@ credentials** and never writes secrets to the journal.
 | `SHIPWRIGHT_PI_BIN` | explicit path to the Pi harness binary |
 | `SHIPWRIGHT_LOCK_TIMEOUT` | store lock acquisition timeout in seconds |
 | `SHIPWRIGHT_MAX_DIFF_BYTES` | cap on a candidate diff recorded in evidence |
-| `SHIPWRIGHT_BILLING_ATTESTATION` | operator-supplied billing attestation for a route |
+| `SHIPWRIGHT_BILLING_ATTESTATION` | path to an operator auto-top-up attestation for a route |
+| `SHIPWRIGHT_PERMITTED_ACCOUNT` | the only provider account this host may bill (read once at process start; empty means "none permitted") |
 | `SHIPWRIGHT_PROGRESS` | enable report-only progress capture |
 | `SHIPWRIGHT_TEST_SANDBOX` | test seam only; cannot produce managed evidence |
 | `SHIPWRIGHT_TEST_HOOK`, `SHIPWRIGHT_CRASH_AFTER` | fault injection used by the test suite |
@@ -26,17 +27,21 @@ that repository until it is released with evidence.
 
 ```
 .shipwright/
-  tasks.tsv        task rows (state, scope, worker, evidence refs)
-  gates.tsv        approval gate decisions
-  events.tsv       append-only journal (source of truth, replayed on open)
-  repos.json       registered repository profiles
-  journal/         journal segments
-  workers/         per-run runtime records and heartbeats
-  evidence/        retained evidence references (operator custody proof)
+  tasks.tsv            task rows (managed state is a fold over events)
+  gates.tsv            approval gate decisions
+  events.tsv           append-only event log
+  repos.json           registered repository profiles
+  workers/             per-run launch records and heartbeats
+  custody-evidence/    retained operator evidence for custody releases
 ```
 
-The journal is authoritative. Tables are a projection rebuilt by replay; never edit them
-by hand.
+Writes are transactional: a command records the files it will change, commits them, then
+clears the record, so an interrupted command is reconciled on the next open. Each command
+rewrites the table files it touched in full, which is simple and safe but grows with
+history — a correctness-over-scale trade at the current size.
+
+Never edit these files by hand. See
+[`architecture/JOURNAL_AND_RECOVERY.md`](architecture/JOURNAL_AND_RECOVERY.md).
 
 ## Repository profile
 
@@ -44,7 +49,8 @@ A profile pins the engineering contract for one target repository:
 label, canonical path, HEAD at approval, test commands, timeout and review risk.
 
 ```bash
-./bin/shipwright repo add myapp /path/to/myapp --profile ./config/profile.example.json
+./tools/make_profile.py --identity myapp --path /path/to/myapp > myapp.json
+./bin/shipwright repo add myapp /path/to/myapp myapp.json
 ./bin/shipwright repo show myapp
 ./bin/shipwright repo refresh myapp      # re-issue at a new HEAD, same identity
 ```
@@ -56,7 +62,13 @@ inode), so replacing the repository at the same path is refused.
 
 Routing lives in a JSON file (`SHIPWRIGHT_ROUTES`). The shipped example,
 [`../config/routes.example.json`](../config/routes.example.json), has **every route
-disabled** and placeholder accounts. Nothing in it authenticates anything.
+disabled** and a placeholder account; it loads through the real validator, and a test
+keeps it that way. Nothing in it authenticates anything.
+
+`factory/shipwright_routes.json` is the built-in default used when `SHIPWRIGHT_ROUTES` is
+unset. It declares the two shipped adapters as enabled, and **both refuse at preflight**
+(`unsupported-interface` for Command Code, `unavailable` for Codex), so it cannot dispatch.
+That is a refusal, not a working route.
 
 A route is only usable when its adapter can establish, for the exact account, connector
 and model: identity, authentication mechanism, supported entitlement interface, included
@@ -70,10 +82,11 @@ included-only entitlement.** See [`limitations/PROVIDER_BILLING.md`](limitations
 ## Harness configuration
 
 Pi is the default harness. Shipwright locates it via `SHIPWRIGHT_PI_BIN`, then `pi` on
-`PATH`. Each role gets a fixed tool policy; the reviewer is not given edit tools. A
-future harness must implement the contract in
-[`architecture/HARNESS_ADAPTERS.md`](architecture/HARNESS_ADAPTERS.md) and pass its
-conformance suite before being described as supported.
+`PATH`. Managed roles are launched with `--no-tools --no-mcp --no-approve --no-extensions`
+plus only the approved provider extension, so the agent has **no tool loop** during a
+managed attempt. The harness process and that extension still run as your user, outside the
+candidate-test sandbox — see
+[`limitations/SECURITY_LIMITATIONS.md`](limitations/SECURITY_LIMITATIONS.md).
 
 ## What is deliberately not configurable
 

@@ -15,7 +15,7 @@ Concrete, current gaps with no pretence that they are solved.
 
 | Gap | Impact | Workaround |
 |---|---|---|
-| Agent worker unsandboxed | agent tools run with your permissions | restrict role tool policy; use a dedicated account/VM |
+| Agent worker unsandboxed | the harness and provider extension run with your permissions (managed roles launch with tools/MCP/extensions disabled, but that is a launch flag, not an OS boundary) | use a dedicated account or VM |
 | Detached descendants unattributable | an escaped process may not be seen | owner-controlled cgroup; reboot the runner |
 | Evidence unsigned | a local writer can forge it | protect store permissions |
 

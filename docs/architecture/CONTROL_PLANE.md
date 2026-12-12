@@ -6,8 +6,10 @@ There is no configuration that adds a second of any of these.
 
 ## Store and transactions
 
-All state lives in the store directory. `events.tsv` is an append-only journal and the
-source of truth; `tasks.tsv` and `gates.tsv` are projections rebuilt by replay.
+All state lives in the store directory. `events.tsv` is append-only and a managed task's
+state is folded from it; `tasks.tsv` and `gates.tsv` hold the projections and the manual
+tracker's rows. Writes are transactional with a recorded commit set, so an interrupted
+command is reconciled on the next open.
 
 Every command runs inside a store transaction that takes a single store-wide lock — reads
 included, so a reader never observes a half-applied transition across tables. Output is
@@ -38,8 +40,11 @@ sequenceDiagram
 | Review verdict | independent Reviewer route | the author route |
 | Delivery | operator, by exact SHA, after the gate | the scheduler or a harness |
 
-The Reviewer must use a different provider route from the author. That is enforced, not
-advisory.
+The Reviewer runs as a separate attempt and its verdict must reference a different
+identity from the author (`reviewer != author` is enforced in code). Whether it also uses
+a different **provider route** is configuration: the shipped default routes Scout/Planner/Ship
+and Reviewer to different providers, and you should keep it that way, but the control plane
+does not verify route distinctness today.
 
 ## Fail-closed contract
 

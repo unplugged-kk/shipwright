@@ -23,13 +23,17 @@ Look at `factory/shipwright_providers.py` (registry, entitlement, conformance he
 
 Implement:
 
-| Method | Purpose |
+The real contract (see `PROVIDER_ADAPTERS` in `factory/shipwright_providers.py`) is:
+
+| Member | Purpose |
 |---|---|
-| authenticate | establish account identity; never return the secret |
-| entitlement | read the provider's own entitlement surface |
-| models | enumerate what the account can actually use |
-| dispatch | one model call with explicit parameters |
-| usage | attributed usage, or an explicit "unknown" |
+| `name` | adapter identifier used by the routing file |
+| `billing` | the billing posture this adapter claims |
+| `discovery` | enumerate what the account can actually use |
+| `authenticate` | establish account identity; never return the secret |
+| `entitlement` | read the provider's own entitlement surface |
+| `usage` | attributed usage, or an explicit "unknown" |
+| `runtime` | how the harness child process is configured for this provider |
 
 ## Rules
 

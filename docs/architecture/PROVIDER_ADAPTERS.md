@@ -45,8 +45,10 @@ re-route.
 
 ## Reviewer independence
 
-The Reviewer must use a different route from the author. This is enforced in the control
-plane, so a provider outage cannot be worked around by reviewing your own work.
+The Reviewer verdict must reference an identity different from the author, which is
+enforced. Route distinctness is **not** verified in code: configure the reviewer on a
+different provider and treat any temptation to reuse the author's route as a policy
+violation rather than a supported mode.
 
 ## Adding an adapter
 

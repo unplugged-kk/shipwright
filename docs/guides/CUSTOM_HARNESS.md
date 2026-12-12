@@ -1,7 +1,8 @@
 # Writing a harness adapter
 
-A harness adapter runs one model session for one role. This guide is the contract; no
-adapter other than Pi exists yet.
+A harness adapter runs one model session for one role. **There is no adapter interface
+yet**: adding a harness today means changing `factory/shipwright_worker.py` and
+`factory/shipwright_harness.py`. This guide is the contract a future adapter should meet.
 
 ## What Pi's adapter does (your reference implementation)
 

@@ -27,8 +27,9 @@ Read these before running model-written code:
 Non-negotiable statements:
 
 - A git worktree is **not** a security boundary.
-- Containment of candidate tests is **not** containment of the agent worker. The Pi
-  harness runs as your user and can execute tools unless the role policy forbids them.
+- Containment of candidate tests is **not** containment of the agent worker. Managed roles
+  are launched with tools, MCP and extensions disabled, but the harness process and the
+  provider extension still run as your user, unsandboxed.
 - The current sandbox does **not** enforce CPU, memory, PID or disk quotas.
 - A descendant that detaches before it is observed cannot be fully attributed by
   ordinary process scans.
@@ -41,7 +42,8 @@ Non-negotiable statements:
 
 Shipwright never reads credentials from repository configuration and never writes
 them to the journal. Provider authentication stays in the provider's own tooling.
-Example configuration ships **disabled** with placeholder accounts.
+`config/routes.example.json` ships **disabled** with a placeholder account, and an account
+must additionally be permitted via `SHIPWRIGHT_PERMITTED_ACCOUNT` (empty by default).
 
 ## Reporting a security *limitation*
 

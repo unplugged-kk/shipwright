@@ -449,7 +449,7 @@ class Store:
         if not readme.exists():
             atomic_write(
                 readme,
-                "Pi Software Factory local store. Inspect it through shipwright.\n",
+                "Shipwright local store. Inspect it through shipwright.\n",
             )
 
     def require_initialized(self) -> None:
@@ -1344,13 +1344,13 @@ def doctor_report() -> dict:
         (bwrap or "bwrap not found") + " - required to contain candidate tests", required=False)
     pi = os.environ.get("SHIPWRIGHT_PI_BIN") or _which("pi")
     add("pi-harness", bool(pi), pi or "pi not found (only needed for model-backed work)", required=False)
-    store = store_root(None)
+    store = Path(store_root(None)).expanduser()
+    # A diagnostic must not create state: check writability without making anything.
+    probe_dir = store if store.exists() else store.parent
     try:
-        Path(store).expanduser().mkdir(parents=True, exist_ok=True)
-        probe = Path(store).expanduser() / ".doctor-probe"
-        probe.write_text("ok")
-        probe.unlink()
-        add("store", True, f"writable: {Path(store).expanduser()}")
+        probe_dir.mkdir(parents=True, exist_ok=True) if not probe_dir.exists() else None
+        add("store", os.access(probe_dir, os.W_OK),
+            f"writable: {store}" if store.exists() else f"will be created under {probe_dir}")
     except OSError as exc:
         add("store", False, f"not writable: {exc}")
     supported = sys.platform.startswith("linux")
@@ -1459,9 +1459,15 @@ def main(argv: list[str] | None = None) -> None:
                     + (f" or 'shipwright factory {replacements[1]}'" if len(replacements) > 1 else "")
                     + " (docs/CLI_REFERENCE.md)")
     if args.cmd == "doctor":
-        print(json.dumps(doctor_report(), indent=2, sort_keys=True))
+        report = doctor_report()
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if report["failed"]:
+            raise SystemExit(1)
         return
     if args.require_containment:
+        # A hard gate, deliberately unconditional: no containment adapter is declared
+        # "qualified" in the registry sense, so this flag can only ever refuse. That is what
+        # makes it trustworthy in CI — with it, nothing in this process can execute.
         fail("required OS containment is unavailable; no execution was started")
     store = Store(store_root(args.store))
     if args.cmd in flow.COMMANDS:

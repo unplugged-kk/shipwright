@@ -24,7 +24,8 @@ What a repository must satisfy before Shipwright can work on it, and how to prep
 Register it:
 
 ```bash
-shipwright repo add notes /path/to/notes --profile ./notes-profile.json
+tools/make_profile.py --identity notes --path /path/to/notes > notes-profile.json
+shipwright repo add notes /path/to/notes notes-profile.json
 ```
 
 ## Keep scope small
@@ -42,15 +43,16 @@ list them. A task that must touch "everything" is a sign the objective is too bi
 
 ## Reviewing risk
 
-`review_high_risk: true` requires the Reviewer route to be a genuinely separate provider
-(allocation already forbids the author's route). Use it for security-sensitive code.
+Set `review_high_risk: true` for security-sensitive code, and configure the Reviewer on a
+genuinely separate provider. Route distinctness is a configuration discipline, not
+something the control plane verifies.
 
 ## Refreshing a profile
 
 When the repository advances legitimately:
 
 ```bash
-shipwright repo refresh notes --profile ./notes-profile.json
+shipwright repo refresh notes notes-profile.json
 ```
 
 Refresh is only allowed for the same repository identity at the same path. A repository

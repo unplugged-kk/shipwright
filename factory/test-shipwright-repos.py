@@ -251,5 +251,30 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(json.loads(before)['version'], 1)
 
 
+class ProfileGenerator(unittest.TestCase):
+    """The onboarding generator must emit a profile the control plane accepts."""
+
+    def test_generated_profile_registers(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'app'
+            (root / 'src').mkdir(parents=True)
+            (root / 'src/app.py').write_text('x = 1\n')
+            (root / 'Makefile').write_text('all:\n\ttrue\n')
+            env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@example.invalid',
+                   'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@example.invalid'}
+            subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+            subprocess.run(['git', '-C', str(root), 'add', '-A'], check=True)
+            subprocess.run(['git', '-C', str(root), 'commit', '-qm', 'init'], check=True, env={**os.environ, **env})
+            tools = Path(__file__).resolve().parent.parent / 'tools' / 'make_profile.py'
+            out = subprocess.run([sys.executable, str(tools), '--identity', 'gen', '--path', str(root)],
+                                 capture_output=True, text=True, check=True)
+            profile = json.loads(out.stdout)
+            head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+            module = runpy.run_path(str(Path(__file__).resolve().parent / 'shipwright_flow.py'))
+            module['validate_profile'](profile, str(root.resolve()), head, 'gen')
+
+
 if __name__ == '__main__':
     unittest.main()

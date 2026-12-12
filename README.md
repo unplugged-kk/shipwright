@@ -23,8 +23,9 @@ exists to make agent work **reviewable and verifiable**:
 - **Approved** — a human approves the plan digest and the exact commit before delivery.
 - **Verified** — candidate tests run against a materialised, read-only copy of the
   candidate with a recorded snapshot digest.
-- **Independent** — a Reviewer role with a separate provider route must approve the
-  exact commit under review.
+- **Independent** — a Reviewer role, running as its own attempt, must approve the exact
+  commit under review. Configure it on a separate provider route; route separation is a
+  configuration requirement, not an enforced guarantee.
 - **Recoverable** — an interrupted or unconfirmed execution retains custody of the
   repository until an operator releases it with evidence.
 - **Honest** — a refusal is recorded as a refusal. There is no success-by-fallback.
@@ -39,7 +40,7 @@ exists to make agent work **reviewable and verifiable**:
 | Independent Reviewer with exact-SHA verdict binding | **Implemented, tested** |
 | Journal, replay and recovery | **Implemented, tested** (limitations documented) |
 | Pi agent harness | **Default adapter, implemented and qualified** |
-| Other harnesses (Claude Code, Codex CLI, OpenCode, …) | **Extension interface only — not qualified** |
+| Other harnesses (Claude Code, Codex CLI, OpenCode, …) | **Not implemented** — no adapter interface exists yet; adding one means changing the worker |
 | Provider-neutral routing | **Implemented, tested offline** |
 | Linux Bubblewrap candidate-test containment | **Implemented, qualified on the tested Linux host** |
 | macOS / Windows candidate containment | **Not qualified / unsupported** |
@@ -55,7 +56,7 @@ Full details, including what "qualified" means here, are in
 
 - **Python 3.11+** (standard library only — Shipwright has **no third-party runtime
   dependencies**)
-- **Git 2.30+**
+- **Git 2.31+**
 - **Bubblewrap** for candidate-test containment on Linux (strongly recommended; the
   factory refuses to pretend it is contained when Bubblewrap is unavailable)
 - **An agent harness**: Pi is the default and only qualified harness
@@ -69,11 +70,16 @@ See [`docs/INSTALLATION.md`](docs/INSTALLATION.md).
 git clone https://github.com/unplugged-kk/shipwright.git
 cd shipwright
 
-./bin/shipwright doctor            # check your environment, no network, no model calls
-./bin/shipwright init              # create the local store
-./bin/shipwright repo add myapp /path/to/your/app --profile ./config/profile.example.json
-./bin/shipwright task create "Add a --verbose flag" --scope src/cli.py
+./bin/shipwright doctor                     # environment report; no network, no model calls
+./bin/shipwright init                       # create the local store
+./tools/make_profile.py --identity myapp --path /path/to/your/app > myapp.json
+./bin/shipwright repo add myapp /path/to/your/app myapp.json
+./bin/shipwright repo list
 ```
+
+`make_profile.py` observes the repository (static read plus `git rev-parse`) and emits the
+profile a registration requires. Profiles are pinned to a commit, so regenerate one with
+`repo refresh` when the repository legitimately advances.
 
 You can inspect, plan and validate the factory **without** any provider login or spend.
 Model-backed work is a separate, explicitly configured step.

@@ -1,5 +1,10 @@
 # Writing an execution backend
 
+> **Status: design.** Only one backend exists (Linux Bubblewrap, hardcoded in
+> `factory/shipwright_security.py`). There is no backend registry and no capability
+> declaration; adding a backend today means changing that module. The interface below is
+> the shape a future backend should take.
+
 An execution backend provides the OS boundary for candidate code. This guide describes the
 interface and the guarantees you must declare.
 
