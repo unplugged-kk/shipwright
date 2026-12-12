@@ -1,0 +1,9 @@
+{
+  "$comment": "Example repository profile passed to `shipwright repo add`. Values are illustrative only.",
+  "label": "myapp",
+  "test_commands": [
+    ["python3", "-m", "unittest", "discover", "-s", "tests"]
+  ],
+  "timeout_seconds": 900,
+  "review_high_risk": false
+}

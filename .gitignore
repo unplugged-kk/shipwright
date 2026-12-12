@@ -1,0 +1,10 @@
+# Local state
+.shipwright/
+*.pyc
+__pycache__/
+.pytest_cache/
+# Never commit evidence, stores or credentials
+evidence/
+*.log
+.env
+.env.*

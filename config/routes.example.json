@@ -1,0 +1,20 @@
+{
+  "$comment": "Example routing. Placeholder accounts and DISABLED routes only: no working credentials, no personal subscription data. Copy to your own path and set SHIPWRIGHT_ROUTES.",
+  "accounts": {
+    "example-included": {
+      "identity": "you@example.invalid",
+      "mechanism": "subscription",
+      "entitlement": "included-subscription"
+    }
+  },
+  "models": {
+    "reviewer-model": { "provider": "example-cli", "model": "example-model", "account": "example-included" },
+    "worker-model":    { "provider": "example-cli", "model": "example-model", "account": "example-included" }
+  },
+  "routes": {
+    "scout":    { "model": "worker-model",   "enabled": false },
+    "planner":  { "model": "worker-model",   "enabled": false },
+    "ship":     { "model": "worker-model",   "enabled": false },
+    "reviewer": { "model": "reviewer-model", "enabled": false }
+  }
+}

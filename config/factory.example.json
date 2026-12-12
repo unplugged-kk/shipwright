@@ -1,0 +1,12 @@
+{
+  "$comment": "Example local settings. Nothing here authenticates: Shipwright reads no credentials from this file.",
+  "store": "./.shipwright",
+  "runtime": "./.shipwright/runtime",
+  "routes": "./config/routes.example.json",
+  "max_diff_bytes": 200000,
+  "lock_timeout_seconds": 120,
+  "notes": [
+    "Every route above is disabled; enable one only after its entitlement is verified.",
+    "The store, runtime and evidence directories are local state; never commit them."
+  ]
+}

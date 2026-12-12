@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "providers": {
+    "commandcode": {
+      "adapter": "commandcode",
+      "billing": "included-with-verified-window",
+      "status": "enabled",
+      "extension": "pi-commandcode-provider"
+    },
+    "openai-codex": {
+      "adapter": "openai-codex",
+      "billing": "included-subscription",
+      "status": "enabled",
+      "extension": null
+    }
+  },
+  "accounts": {
+    "cmd-goat": {
+      "provider": "commandcode",
+      "identity": "example-org"
+    },
+    "codex-sub": {
+      "provider": "openai-codex",
+      "identity": null
+    }
+  },
+  "routes": {
+    "scout": {
+      "normal": {
+        "provider": "commandcode",
+        "account": "cmd-goat",
+        "model": "deepseek/deepseek-v4.1-flash",
+        "capabilities": ["text"],
+        "preflight": ["authenticate", "entitlement"]
+      }
+    },
+    "planner": {
+      "normal": {
+        "provider": "commandcode",
+        "account": "cmd-goat",
+        "model": "deepseek/deepseek-v4.1-flash",
+        "capabilities": ["text"],
+        "preflight": ["authenticate", "entitlement"]
+      }
+    },
+    "ship": {
+      "normal": {
+        "provider": "commandcode",
+        "account": "cmd-goat",
+        "model": "deepseek/deepseek-v4.1-flash",
+        "capabilities": ["text", "structured-output"],
+        "preflight": ["authenticate", "entitlement"]
+      }
+    },
+    "reviewer": {
+      "normal": {
+        "provider": "openai-codex",
+        "account": "codex-sub",
+        "model": "gpt-6.2-sol",
+        "capabilities": ["text", "structured-output"],
+        "preflight": ["authenticate", "entitlement"]
+      },
+      "high_risk": {
+        "provider": "openai-codex",
+        "account": "codex-sub",
+        "model": "gpt-6.2-sol",
+        "capabilities": ["text", "structured-output"],
+        "preflight": ["authenticate", "entitlement"]
+      }
+    }
+  }
+}

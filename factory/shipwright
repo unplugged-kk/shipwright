@@ -1,0 +1,1492 @@
+#!/usr/bin/env python3
+"""Shipwright control-plane CLI: task lifecycle, approval gates, reports.
+
+This records manual tasks and managed mandates under a local store. The managed
+supervisor reserves and verifies bounded execution stages; it never merges.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import errno
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from contextlib import contextmanager, redirect_stdout
+from pathlib import Path
+
+import shipwright_flow as flow
+
+STATES = (
+    "CREATED",
+    "TRIAGED",
+    "PLANNED",
+    "APPROVAL_PENDING",
+    "APPROVED",
+    "EXECUTING",
+    "TESTING",
+    "REVIEWING",
+    "DELIVERY_READY",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+    "BLOCKED",
+)
+
+FORWARD = {
+    "CREATED": {"TRIAGED", "PLANNED", "CANCELLED", "BLOCKED", "FAILED"},
+    "TRIAGED": {"PLANNED", "CANCELLED", "BLOCKED", "FAILED"},
+    "PLANNED": {"APPROVAL_PENDING", "CANCELLED", "BLOCKED", "FAILED"},
+    "APPROVAL_PENDING": {"CANCELLED", "BLOCKED", "FAILED"},  # APPROVED only via approve
+    "APPROVED": {"EXECUTING", "CANCELLED", "BLOCKED", "FAILED"},
+    "EXECUTING": {"TESTING", "REVIEWING", "DELIVERY_READY", "CANCELLED", "BLOCKED", "FAILED"},
+    "TESTING": {"REVIEWING", "EXECUTING", "DELIVERY_READY", "CANCELLED", "BLOCKED", "FAILED"},
+    "REVIEWING": {"TESTING", "EXECUTING", "DELIVERY_READY", "CANCELLED", "BLOCKED", "FAILED"},
+    "DELIVERY_READY": {"CANCELLED", "BLOCKED", "FAILED"},  # COMPLETED only via approve
+    "COMPLETED": set(),
+    # Recovery must re-enter planning/approval; never jump straight to EXECUTING.
+    "FAILED": {"TRIAGED", "PLANNED", "CANCELLED"},
+    "CANCELLED": set(),
+    "BLOCKED": {"TRIAGED", "PLANNED", "CANCELLED", "FAILED"},
+}
+
+GATE_KIND = {
+    "APPROVAL_PENDING": "plan",
+    "DELIVERY_READY": "delivery",
+}
+
+
+def fail(message: str, code: int = 1) -> None:
+    print(f"shipwright: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+class StoreRefusal(Exception):
+    """A store state this code must not act on by itself.
+
+    Raised by validation and by journal application instead of exiting directly,
+    so that the caller knows whether a batch was already committed. A
+    `store.tsv` that changed under a journal, or a table that turned into a
+    symlink, is not a transient error: retrying cannot fix it and an operator
+    has to decide which version is correct. Keeping that distinction in an
+    exception type stops it being reported as "nothing happened".
+    """
+
+
+def warn(message: str) -> None:
+    """A problem that did not stop the work: say so without failing the command."""
+    print(f"shipwright: warning: {message}", file=sys.stderr)
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def lock_timeout() -> float:
+    raw = os.environ.get("SHIPWRIGHT_LOCK_TIMEOUT", "30")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 30.0
+    return value if value > 0 else 30.0
+
+
+def store_root(explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    env = os.environ.get("SHIPWRIGHT_STORE")
+    if env:
+        return Path(env).expanduser().resolve()
+    return (Path.cwd() / ".shipwright").resolve()
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:
+            dir_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            # Directory sync is best effort after the rename has committed.
+            pass
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_table(path: Path) -> bytes | None:
+    """Return a table's bytes, never through a link, or None when it is absent.
+
+    Opening by path follows symlinks, so a table swapped for a link would make a
+    command print data from outside the store. O_NOFOLLOW plus an fstat on the
+    descriptor we actually hold closes the race a check-then-open would leave
+    open; O_NONBLOCK keeps a FIFO from hanging the command until fstat refuses it.
+
+    Raises StoreRefusal rather than exiting: a caller that is applying an already
+    committed journal must be able to say so, instead of reporting an ambiguous
+    one-liner that reads like nothing happened.
+    """
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    if not no_follow:
+        raise StoreRefusal("safe table reads require O_NOFOLLOW; refusing to use the store")
+    flags = os.O_RDONLY | no_follow | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        # ELOOP is what O_NOFOLLOW reports for a symlink. Anything else (EACCES, EISDIR,
+        # an unusually large table) is refused rather than retried through another path.
+        if exc.errno == errno.ELOOP:
+            raise StoreRefusal(f"{path.name} is a symbolic link; refusing to use it") from None
+        raise StoreRefusal(
+            f"{path.name} cannot be opened safely ({exc.strerror}); refusing to use it"
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise StoreRefusal(f"{path.name} is not a regular file; refusing to use it")
+        if info.st_nlink != 1:
+            raise StoreRefusal(
+                f"{path.name} has {info.st_nlink} links; refusing to use a table that "
+                "is hard-linked elsewhere"
+            )
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def read_tsv(path: Path, fields: list[str], data: bytes | None) -> list[dict[str, str]]:
+    if data is None:
+        return []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        fail(f"store {path.parent}: {path.name} is not valid UTF-8; refusing to use it")
+    try:
+        csv.field_size_limit(sys.maxsize)
+        rows = list(csv.DictReader(io.StringIO(text, newline=""), delimiter="\t"))
+    except csv.Error as exc:
+        fail(f"store {path.parent}: {path.name} is invalid TSV ({exc}); refusing to use it")
+    out = []
+    for row in rows:
+        item = {key: (row.get(key) or "") for key in fields}
+        out.append(item)
+    return out
+
+
+def render_tsv(fields: list[str], rows: list[dict[str, str]]) -> str:
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        buffer, fieldnames=fields, delimiter="\t", lineterminator="\n", extrasaction="ignore"
+    )
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key, "") for key in fields})
+    return buffer.getvalue()
+
+
+TASK_FIELDS = ["id", "state", "title", "updated", "evidence", "note"]
+GATE_FIELDS = ["id", "task_id", "kind", "status", "question", "options", "answer", "updated"]
+EVENT_FIELDS = ["ts", "kind", "task_id", "detail"]
+
+# Journal file names are an allowlist, not a path: a journal is data written by
+# an earlier process, so applying it must never be able to write outside these
+# three files. No absolute paths, no components, no traversal.
+TABLES = {
+    "tasks.tsv": ("tasks_path", TASK_FIELDS),
+    "gates.tsv": ("gates_path", GATE_FIELDS),
+    "events.tsv": ("events_path", EVENT_FIELDS),
+}
+JOURNAL_VERSION = 2
+MAX_JOURNAL_BYTES = 64 * 1024 * 1024
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def crash_point(name: str) -> None:
+    """Deterministic crash injection, for tests only.
+
+    Requires SHIPWRIGHT_TEST_HOOK=1 as well, so a stray SHIPWRIGHT_CRASH_AFTER in
+    someone's environment cannot make a real command exit 9 and leave a journal.
+    """
+    if os.environ.get("SHIPWRIGHT_TEST_HOOK") != "1":
+        return
+    if os.environ.get("SHIPWRIGHT_CRASH_AFTER") == name:
+        os._exit(9)
+
+
+
+class Store:
+    def __init__(self, root: Path):
+        self.root = root
+        self.tasks_path = root / "tasks.tsv"
+        self.gates_path = root / "gates.tsv"
+        self.events_path = root / "events.tsv"
+        self.lock_path = root / ".lock"
+        self.commit_path = root / ".commit"
+        self._lock_fd: int | None = None
+        self._lock_depth = 0
+        self._lock_mode: str | None = None
+        # A command buffers its writes here and commits them as one journaled batch.
+        # Every later *command* then sees the batch finished, never half done - but the
+        # raw files are mid-batch between a crash and that next command, so nothing may
+        # read the TSVs directly in that window. See operations/COMMANDS.md.
+        self._cache: dict[str, list[dict[str, str]]] = {}
+        self._prior_hash: dict[str, str | None] = {}
+        self._dirty: set[str] = set()
+        self._after_commit = []
+
+    def after_commit(self, action):
+        if self._lock_mode != 'exclusive':
+            fail('post-commit action requires the exclusive store lock')
+        self._after_commit.append(action)
+
+    @contextmanager
+    def transaction(self, read_only: bool = False):
+        """Hold one store lock for a whole read-modify-write command.
+
+        Every command takes it, reads included, so no command ever sees a
+        half-applied change. Reentrant within a process; the kernel releases
+        it if this process dies, so a crash cannot wedge the store.
+
+        Fails closed when the lock cannot be taken. There is no unlocked path:
+        another user, root, or any process that ignores `flock` could be writing
+        the same files, so "no writers" cannot be inferred from an absent or
+        unwritable lock file.
+        """
+        if self._lock_depth:
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+            return
+        if read_only:
+            # A read never creates the store: that is a write, and the point of
+            # failing closed is to not guess about a store we cannot see.
+            if not self.root.is_dir():
+                fail(
+                    f"store {self.root} does not exist; run `shipwright init` first "
+                    "(reads never create a store)"
+                )
+        else:
+            self.root.mkdir(parents=True, exist_ok=True)
+        fd = self._open_lock(read_only)
+        try:
+            self._acquire(fd, read_only)
+            self._check_lock_ident(fd)
+            # A pending journal means an earlier command died mid-commit. Readers
+            # would otherwise see files that disagree with each other, so recover
+            # first - which needs the exclusive lock, hence the escalation.
+            if os.path.lexists(self.commit_path) and read_only:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                self._acquire(fd, False)
+                self._check_lock_ident(fd)
+                read_only = False
+            self._lock_fd, self._lock_depth = fd, 1
+            self._lock_mode = "shared" if read_only else "exclusive"
+            self._recover()
+            try:
+                yield
+                if self._dirty:
+                    self._commit()
+                for action in self._after_commit:
+                    action()
+            except BaseException:
+                # A failed command must not leave half its batch on disk.
+                self._cache.clear()
+                self._dirty.clear()
+                raise
+            finally:
+                self._lock_depth = 0
+                self._lock_fd = None
+                self._lock_mode = None
+                self._cache.clear()
+                self._prior_hash.clear()
+                self._dirty.clear()
+                self._after_commit.clear()
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+    def _acquire(self, fd: int, read_only: bool) -> None:
+        deadline = time.monotonic() + lock_timeout()
+        mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+        while True:
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    fail(
+                        f"store {self.root} is locked by another shipwright process; "
+                        "set SHIPWRIGHT_LOCK_TIMEOUT to wait longer"
+                    )
+                time.sleep(0.05)
+
+    def _open_lock(self, read_only: bool) -> int:
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if not nofollow:
+            fail("safe store locking requires O_NOFOLLOW; refusing to use the store")
+        try:
+            fd = os.open(self.lock_path, nofollow | os.O_CREAT | os.O_RDWR, 0o644)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                fail(
+                    f"refusing to use store lock {self.lock_path}: it is a symbolic "
+                    "link, not the lock file shipwright created"
+                )
+            if exc.errno not in (errno.EACCES, errno.EROFS):
+                fail(f"cannot open store lock {self.lock_path}: {exc.strerror}")
+            # Not writable: reads may still take a shared lock on an existing
+            # lock file. A missing one is fatal rather than a silent unlocked
+            # read, because a writer we cannot see may exist.
+            try:
+                fd = os.open(self.lock_path, nofollow | os.O_RDONLY)
+            except OSError as inner:
+                if inner.errno == errno.ELOOP:
+                    fail(
+                        f"refusing to use store lock {self.lock_path}: it is a "
+                        "symbolic link, not the lock file shipwright created"
+                    )
+                if inner.errno == errno.ENOENT:
+                    fail(
+                        f"cannot lock store {self.root}: {self.lock_path} is missing "
+                        f"and cannot be created ({exc.strerror}). Refusing to read "
+                        "unguarded, since a process we cannot see may be writing. "
+                        "Copy the store to a writable location, or create the lock "
+                        "file first."
+                    )
+                fail(
+                    f"cannot open store lock {self.lock_path}: {inner.strerror}. "
+                    "Refusing to run unguarded."
+                )
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+                fail(
+                    f"refusing to use store lock {self.lock_path}: expected a regular "
+                    f"file with a single link owned by uid {os.getuid()}, found "
+                    f"mode {stat.filemode(st.st_mode)}, links {st.st_nlink}, "
+                    f"uid {st.st_uid}"
+                )
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def _check_lock_ident(self, fd: int) -> None:
+        """Detect the lock file being swapped between open and flock.
+
+        `flock` follows the inode, not the path, so a replaced lock file would
+        leave two processes holding two different locks. Compare identity after
+        locking and fail closed on a mismatch.
+        """
+        held = os.fstat(fd)
+        try:
+            now = os.stat(self.lock_path, follow_symlinks=False)
+        except OSError as exc:
+            fail(f"store lock {self.lock_path} disappeared while locking: {exc.strerror}")
+        if (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino):
+            fail(
+                f"store lock {self.lock_path} was replaced while locking; refusing to "
+                "continue with a lock another process may not share"
+            )
+
+    def ensure(self) -> None:
+        """Create the store files. Mutating commands only: it writes."""
+        if self._lock_mode == "shared":
+            fail(
+                "internal error: ensure() writes the store but this command holds only "
+                "a shared lock; readers must call require_initialized() instead"
+            )
+        self.root.mkdir(parents=True, exist_ok=True)
+        # Seed through the cache so `init` is one journaled batch, like every
+        # other command: a crash mid-init cannot leave a partial store.
+        for name in TABLES:
+            path = getattr(self, TABLES[name][0])
+            try:
+                data = read_table(path)
+            except StoreRefusal as exc:
+                fail(f"store {self.root}: {exc}")
+            self._prior_hash.setdefault(name, None if data is None else sha256_bytes(data))
+            if data is None and name not in self._dirty:
+                self._cache[name] = []
+                self._dirty.add(name)
+        readme = self.root / "README"
+        if not readme.exists():
+            atomic_write(
+                readme,
+                "Pi Software Factory local store. Inspect it through shipwright.\n",
+            )
+
+    def require_initialized(self) -> None:
+        """Read-only commands: never write, and say what is missing if uninitialized.
+
+        Validates all three tables, not just the ones a given command happens to read,
+        so a store with one swapped table cannot look healthy to `status` merely because
+        that command does not touch it.
+        """
+        paths = (self.tasks_path, self.gates_path, self.events_path)
+        missing = []
+        for path in paths:
+            try:
+                if read_table(path) is None:
+                    missing.append(path.name)
+            except StoreRefusal as exc:
+                fail(f"store {self.root}: {exc}")
+        if missing:
+            fail(
+                f"store {self.root} is incomplete: {', '.join(missing)} missing. "
+                "Run `shipwright init` on a writable store before reading it."
+            )
+
+    def _rows(self, table: str) -> list[dict[str, str]]:
+        """Cached rows for this command: reads see this command's own writes."""
+        if table not in self._cache:
+            _, fields = TABLES[table]
+            path = getattr(self, TABLES[table][0])
+            try:
+                data = read_table(path)
+            except StoreRefusal as exc:
+                fail(f"store {self.root}: {exc}")
+            self._prior_hash[table] = None if data is None else sha256_bytes(data)
+            self._cache[table] = read_tsv(path, fields, data)
+        return self._cache[table]
+
+    def tasks(self) -> list[dict[str, str]]:
+        return self._rows("tasks.tsv")
+
+    def gates(self) -> list[dict[str, str]]:
+        return self._rows("gates.tsv")
+
+    def events(self) -> list[dict[str, str]]:
+        return self._rows("events.tsv")
+
+    def save_tasks(self, rows: list[dict[str, str]]) -> None:
+        self._cache["tasks.tsv"] = list(rows)
+        self._dirty.add("tasks.tsv")
+
+    def save_gates(self, rows: list[dict[str, str]]) -> None:
+        self._cache["gates.tsv"] = list(rows)
+        self._dirty.add("gates.tsv")
+
+    def append_event(self, kind: str, task_id: str, detail: str) -> None:
+        rows = self.events()
+        rows.append({"ts": now(), "kind": kind, "task_id": task_id, "detail": detail})
+        self._cache["events.tsv"] = rows
+        self._dirty.add("events.tsv")
+
+    def managed_notice(self, task_id, worker_id, event_type, message, commit=None):
+        notices, _ = inbox_state(self)
+        notice = {"event_id": f"supervisor-{uuid.uuid4().hex}", "worker_id": worker_id,
+                  "event_type": event_type, "message": message, "commit_sha": commit}
+        if not valid_notice(notice) or notice["event_id"] in notices:
+            raise StoreRefusal('invalid or duplicate supervisor receipt')
+        self.append_event('inbox.emit', task_id, inbox_json({
+            'schema_version': 1, 'sequence': len(notices) + 1, **notice,
+        }))
+        return notice['event_id']
+
+    def _rendered(self) -> dict[str, str]:
+        return {name: render_tsv(TABLES[name][1], self._cache[name]) for name in self._dirty}
+
+    def _commit(self) -> None:
+        """Make one command's multi-file writes atomic: journal first, then apply.
+
+        The journal landing on disk is the decision point. Before it, nothing has
+        changed. After it, the batch is committed and a later command finishes
+        applying it, so a crash between the two file renames cannot leave tasks
+        and gates disagreeing - and a command that dies or fails mid-apply is
+        reported as *queued*, never as "nothing happened".
+        """
+        files = self._rendered()
+        try:
+            for name, previous in self._prior_hash.items():
+                if self._disk_hash(name) != previous:
+                    raise StoreRefusal(f"{name} changed since it was read; refusing to overwrite it")
+            payload = {
+                "version": JOURNAL_VERSION,
+                "ts": now(),
+                "files": {
+                    name: {
+                        "sha256": sha256_text(text),
+                        # What the file looked like when this batch was written. Recovery
+                        # uses it to tell "my batch, half applied" from "someone else
+                        # changed this file since", which must not be overwritten.
+                        "from": self._prior_hash[name],
+                        "text": text,
+                    }
+                    for name, text in files.items()
+                },
+            }
+        except StoreRefusal as exc:
+            # Reading the prior state is part of building the journal, so nothing is
+            # committed yet: this is the one place that may say the store is untouched.
+            fail(f"store {self.root}: {exc}; no store file was changed")
+        except UnicodeEncodeError:
+            fail(f"store {self.root}: input contains invalid Unicode; no store file was changed")
+        text = json.dumps(payload, sort_keys=True)
+        if len(text.encode("utf-8")) > MAX_JOURNAL_BYTES:
+            fail(f"store {self.root}: journal is too large (limit {MAX_JOURNAL_BYTES} bytes); no store file was changed; reduce the store size before retrying")
+        # Shortcut: the journal duplicates the changed files, so a command costs
+        # about one store-size write. Bounded by store size, and events.tsv grows
+        # with history, so this cost grows with total events, not per-command work.
+        try:
+            atomic_write(self.commit_path, text)
+        except OSError as exc:
+            # Nothing has been applied at this point, so this is the only failure that
+            # may honestly say the store is untouched.
+            fail(
+                f"store {self.root}: could not write the journal ({exc}); no store file "
+                "was changed and no output was reported as successful"
+            )
+        crash_point("journal")
+        try:
+            self._apply(payload)
+        except StoreRefusal as exc:
+            # The journal is already on disk, so from here the batch is committed: it
+            # must never be reported as "nothing happened". A refusal here is not
+            # transient either - retrying would hit the same wall.
+            fail(
+                f"store {self.root}: the batch is committed to {self.commit_path} but was "
+                f"not applied ({exc}). Nothing was rolled back and the journal is kept; "
+                "inspect it and the live files, then remove the journal once you know "
+                "which version is correct - a retry will not settle this"
+            )
+        except OSError as exc:
+            fail(
+                f"store {self.root}: batch is committed to {self.commit_path} but applying "
+                f"it failed ({exc}). The change is queued and the next shipwright command "
+                "will finish applying it; fix the cause (permissions, free space) first."
+            )
+        if not self._clear_commit():
+            warn(
+                f"batch applied to store {self.root}, but the journal {self.commit_path} "
+                "could not be removed. The data is committed; the leftover journal is "
+                "replayed harmlessly by the next command, which also retries the removal."
+            )
+
+    def _disk_hash(self, name: str) -> str | None:
+        path = getattr(self, TABLES[name][0])
+        data = read_table(path)
+        return None if data is None else sha256_bytes(data)
+
+    def _validate(self, payload: object) -> dict[str, dict[str, object]]:
+        """Validate before applying: the journal is data from an earlier process.
+
+        Raises StoreRefusal rather than exiting, so the caller can tell the
+        operator whether the batch had already been committed.
+        """
+        if not isinstance(payload, dict):
+            raise StoreRefusal("journal is not a JSON object; refusing to apply it")
+        if payload.get("version") != JOURNAL_VERSION:
+            raise StoreRefusal(
+                f"journal version {payload.get('version')!r} is not {JOURNAL_VERSION}; "
+                "refusing to apply it"
+            )
+        files = payload.get("files")
+        if not isinstance(files, dict) or not files:
+            raise StoreRefusal("journal lists no files; refusing to apply it")
+        out: dict[str, dict[str, str]] = {}
+        for name, entry in files.items():
+            if name not in TABLES:
+                raise StoreRefusal(
+                    f"journal names {name!r}, which is not one of "
+                    f"{', '.join(sorted(TABLES))}; refusing to apply it"
+                )
+            if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+                raise StoreRefusal(f"journal entry for {name} is malformed")
+            prior = entry.get("from")
+            if "from" not in entry or not (
+                prior is None or isinstance(prior, str) and len(prior) == 64
+                and all(c in "0123456789abcdef" for c in prior)
+            ):
+                raise StoreRefusal(f"journal entry for {name} has an invalid prior state hash")
+            text = entry["text"]
+            try:
+                digest = sha256_text(text)
+            except UnicodeEncodeError:
+                raise StoreRefusal(f"journal entry for {name} contains invalid Unicode") from None
+            if entry.get("sha256") != digest:
+                raise StoreRefusal(
+                    f"journal entry for {name} does not match its checksum; refusing to apply it"
+                )
+            out[name] = {"text": text, "from": entry["from"]}
+        return out
+
+    def _apply(self, payload: object) -> None:
+        files = self._validate(payload)
+        # Preflight every table before writing any of them. Checking lazily, table by
+        # table, would apply the first ones and then refuse the stale one - leaving a
+        # half-applied batch the journal can never finish, because the stale table
+        # stays stale. All the hashes are read under the exclusive lock, so the
+        # decision is made against one consistent view.
+        plan: list[tuple[str, Path, str, str | None]] = []
+        for name in TABLES:  # fixed order, not journal order
+            if name not in files:
+                continue
+            path = getattr(self, TABLES[name][0])
+            text = files[name]["text"]
+            want = sha256_text(text)
+            have = self._disk_hash(name)
+            if have == want:
+                continue  # this batch already reached this file
+            expected = files[name]["from"]
+            # Anything but "exactly what the writer saw" means someone else changed
+            # the file after the journal was written. Applying over that would delete
+            # their rows, so refuse instead of guessing which version to keep.
+            if have != expected:
+                raise StoreRefusal(
+                    f"{name} has changed since journal {self.commit_path} was written; "
+                    "refusing to apply a stale batch"
+                )
+            plan.append((name, path, text, expected))
+        for name, path, text, expected in plan:
+            # Re-check immediately before the write; non-cooperating writers can
+            # still race this guard because flock is advisory.
+            if self._disk_hash(name) != expected:
+                raise StoreRefusal(f"{name} changed while applying the journal; refusing")
+            atomic_write(path, text)
+            crash_point(f"applied:{name}")
+
+    def _clear_commit(self) -> bool:
+        """Drop the journal after a batch landed. False = it is still there."""
+        crash_point("before_clear")
+        try:
+            os.unlink(self.commit_path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            # The batch is applied; a leftover journal replays as a no-op next time.
+            return False
+        try:
+            dir_fd = os.open(self.root, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            except OSError:
+                pass
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            # Directory fsync is best effort: some filesystems refuse it. See the
+            # durability note in operations/COMMANDS.md - this is not a power-loss
+            # guarantee.
+            pass
+        return True
+
+    def _read_journal(self) -> object:
+        """Read the journal without following a link: it is data from a prior process.
+
+        `.lock` is opened the same way, for the same reason - a symlink here would
+        let the store read a journal from somewhere else on disk.
+        """
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if not nofollow:
+            fail("safe journal reads require O_NOFOLLOW; refusing to use the store")
+        flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(self.commit_path, flags)
+        except OSError as exc:
+            fail(
+                f"store {self.root}: pending journal {self.commit_path} cannot be opened "
+                f"({exc.strerror}); refusing to guess at the store state"
+            )
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                fail(
+                    f"store {self.root}: pending journal {self.commit_path} is not a "
+                    "regular file with a single link; refusing to apply it"
+                )
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                try:
+                    data = handle.read(MAX_JOURNAL_BYTES + 1)
+                    if len(data) > MAX_JOURNAL_BYTES:
+                        fail(f"store {self.root}: pending journal is too large; operator intervention required")
+                    raw = data.decode("utf-8")
+                except (UnicodeDecodeError, OSError) as exc:
+                    fail(f"store {self.root}: pending journal {self.commit_path} is unreadable ({exc}); operator intervention required")
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        def unique_keys(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(f"duplicate key {key!r}")
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(raw, object_pairs_hook=unique_keys)
+        except (ValueError, RecursionError) as exc:
+            fail(
+                f"store {self.root}: pending journal {self.commit_path} is unreadable "
+                f"({exc}); refusing to guess at the store state. Inspect and remove it "
+                "by hand once you know which files are correct."
+            )
+
+    def _recover(self) -> None:
+        # lexists, not exists: a dangling symlink at .commit is not "no journal", it is
+        # a path we must refuse rather than silently replace.
+        if not os.path.lexists(self.commit_path):
+            return
+        if self._lock_mode == "shared":
+            fail("internal error: recovery writes the store but this command holds only a shared lock")
+        payload = self._read_journal()
+        crash_point("replay")
+        try:
+            self._apply(payload)
+        except StoreRefusal as exc:
+            # Preflight means this is refused before any write, but a journal from an
+            # interrupted earlier run may already have part of its batch on disk. Say
+            # so, and do not promise that a retry will settle it.
+            fail(
+                f"store {self.root}: pending journal {self.commit_path} was not applied "
+                f"({exc}). The journal is kept and some of its tables may already be "
+                "applied, so check each table it lists before trusting the store, then "
+                "remove the journal once you know which version is correct"
+            )
+        except OSError as exc:
+            # Never traceback on the read path: the journal stays, and the operator
+            # gets one line telling them the store needs attention.
+            fail(
+                f"store {self.root}: cannot apply pending journal {self.commit_path} "
+                f"({exc}). The journal is kept. Some of its tables may already be "
+                "applied - check every table it lists before trusting the store - and "
+                "the next attempt will finish the ones that are not. Fix the cause and "
+                "retry."
+            )
+        if not self._clear_commit():
+            warn(
+                f"applied a pending journal for store {self.root} but could not remove "
+                f"{self.commit_path}; the next command will retry"
+            )
+
+    def get_task(self, task_id: str) -> dict[str, str]:
+        for row in self.tasks():
+            if row["id"] == task_id:
+                return row
+        fail(f"unknown task: {task_id}")
+
+    def resolve_ref(self, ref: str) -> tuple[dict[str, str], dict[str, str] | None]:
+        """Resolve a task id, or an open gate id, to its task.
+
+        `report --json` hands out gate ids, so those must work. A gate id is
+        only accepted while that gate is still open: resolving a stale id to
+        the task and then acting on whatever gate happens to be open now would
+        approve work the operator never named.
+        """
+        task = next((row for row in self.tasks() if row["id"] == ref), None)
+        gate = next((row for row in self.gates() if row["id"] == ref), None)
+        if task is not None and gate is not None:
+            fail(f"ambiguous id {ref}: matches both a task and a gate")
+        if gate is not None:
+            if gate["status"] != "open":
+                fail(f"gate {ref} is {gate['status']}, not open")
+            return self.get_task(gate["task_id"]), gate
+        if task is not None:
+            return task, None
+        fail(f"unknown task or gate: {ref}")
+
+    def open_gate(self, task_id: str, kind: str) -> dict[str, str] | None:
+        for row in self.gates():
+            if row["task_id"] == task_id and row["kind"] == kind and row["status"] == "open":
+                return row
+        return None
+
+    def close_open_gates(self, task_id: str, answer: str) -> int:
+        """Resolve every open gate for a task (abandon / cancel / fail path)."""
+        gates = self.gates()
+        closed = 0
+        for row in gates:
+            if row["task_id"] == task_id and row["status"] == "open":
+                row["status"] = "resolved"
+                row["answer"] = answer
+                row["updated"] = now()
+                closed += 1
+        if closed:
+            self.save_gates(gates)
+        return closed
+
+
+def cmd_init(store: Store) -> None:
+    store.ensure()
+    print(store.root)
+
+
+def cmd_task_create(store: Store, title: str, task_id: str | None) -> None:
+    store.ensure()
+    tid = task_id or uuid.uuid4().hex[:10]
+    if '.' in tid and tid in flow.replay(store, initialized=False)[1]:
+        fail('task ID is reserved by a managed mandate')
+    rows = store.tasks()
+    if any(row["id"] == tid for row in rows):
+        fail(f"task already exists: {tid}")
+    if not title.strip():
+        fail("title is required")
+    row = {
+        "id": tid,
+        "state": "CREATED",
+        "title": title.strip(),
+        "updated": now(),
+        "evidence": "",
+        "note": "",
+    }
+    rows.append(row)
+    store.save_tasks(rows)
+    store.append_event("create", tid, title.strip())
+    print(f"{tid}\tCREATED\t{title.strip()}")
+
+
+def park_gate(store: Store, task: dict[str, str], kind: str) -> None:
+    if store.open_gate(task["id"], kind):
+        return
+    question = (
+        "Approve plan before execution?"
+        if kind == "plan"
+        else "Approve delivery (evidence reviewed)?"
+    )
+    gate = {
+        "id": uuid.uuid4().hex[:10],
+        "task_id": task["id"],
+        "kind": kind,
+        "status": "open",
+        "question": question,
+        "options": "approve,reject",
+        "answer": "",
+        "updated": now(),
+    }
+    gates = store.gates()
+    gates.append(gate)
+    store.save_gates(gates)
+    store.append_event("gate_open", task["id"], f"{kind}:{gate['id']}")
+
+
+def cmd_task_set(
+    store: Store,
+    task_id: str,
+    state: str,
+    evidence: str | None,
+    note: str | None,
+    force: bool,
+) -> None:
+    store.ensure()
+    if state not in STATES:
+        fail(f"invalid state: {state}")
+    rows = store.tasks()
+    task = None
+    for row in rows:
+        if row["id"] == task_id:
+            task = row
+            break
+    if task is None:
+        fail(f"unknown task: {task_id}")
+    current = task["state"]
+    if state == current:
+        fail(f"task already {state}")
+    allowed = FORWARD.get(current, set())
+    if state not in allowed and not force:
+        fail(f"illegal transition {current} -> {state} (use approve/reject or --force)")
+    if state in {"APPROVED", "COMPLETED"} and not force:
+        fail(f"{state} requires `shipwright approve {task_id}`")
+    if evidence:
+        task["evidence"] = evidence
+    if note is not None:
+        task["note"] = note
+    task["state"] = state
+    task["updated"] = now()
+    store.save_tasks(rows)
+    if current in GATE_KIND and state not in GATE_KIND:
+        # Leaving a gated state without approve must not leave an open gate.
+        closed = store.close_open_gates(task_id, f"abandoned:{current}->{state}")
+        if closed:
+            store.append_event("gate_abandon", task_id, f"{current}->{state}:{closed}")
+    store.append_event("set", task_id, f"force:{current}->{state}" if force else f"{current}->{state}")
+    if state in GATE_KIND:
+        park_gate(store, task, GATE_KIND[state])
+    print(f"{task_id}\t{state}")
+
+
+APPROVE_ANSWERS = {
+    "approve", "approved", "accept", "accepted", "yes", "y", "ok", "lgtm", "true",
+}
+REJECT_ANSWERS = {
+    "reject", "rejected", "deny", "denied", "decline", "declined", "no", "n",
+    "refuse", "refused", "false", "abandon", "abandoned",
+}
+
+
+def check_answer(action: str, answer: str) -> None:
+    """Refuse an --answer whose wording means the opposite of the action.
+
+    Matched case-insensitively against a fixed vocabulary rather than the
+    gate's options field, so `approve --answer no` is refused even though a
+    gate declaring only `approve,reject` never lists "no". Any other free
+    text, such as `--answer ship`, is kept.
+    """
+    opposite = REJECT_ANSWERS if action == "approve" else APPROVE_ANSWERS
+    if answer.strip().lower() in opposite:
+        other = "reject" if action == "approve" else "approve"
+        fail(
+            f"--answer {answer!r} means {other!r}, but this command records {action!r}; "
+            f"pass an --answer that means {action!r}, or run `shipwright {other}`"
+        )
+
+
+def cmd_approve(store: Store, task_id: str, answer: str, evidence: str | None = None) -> None:
+    store.ensure()
+    rows = store.tasks()
+    task, ref_gate = store.resolve_ref(task_id)
+    task_id = task["id"]
+    current = task["state"]
+    if current == "APPROVAL_PENDING":
+        kind, nxt = "plan", "APPROVED"
+    elif current == "DELIVERY_READY":
+        kind, nxt = "delivery", "COMPLETED"
+    else:
+        fail(f"approve only from APPROVAL_PENDING or DELIVERY_READY (now {current})")
+    gate = store.open_gate(task_id, kind)
+    if gate is None:
+        fail(f"no open {kind} gate for {task_id}")
+    if ref_gate is not None and ref_gate["id"] != gate["id"]:
+        fail(f"gate {ref_gate['id']} is not the open {kind} gate for {task_id} ({gate['id']})")
+    check_answer("approve", answer)
+    if evidence:
+        task["evidence"] = evidence
+    if nxt == "COMPLETED" and not task["evidence"]:
+        fail("COMPLETED requires evidence; pass --evidence PATH/ID")
+    gates = store.gates()
+    for row in gates:
+        if row["id"] == gate["id"]:
+            row["status"] = "resolved"
+            row["answer"] = answer
+            row["updated"] = now()
+    for row in rows:
+        if row["id"] == task_id:
+            row["state"] = nxt
+            row["updated"] = now()
+            if evidence:
+                row["evidence"] = evidence
+    store.save_gates(gates)
+    store.save_tasks(rows)
+    store.append_event("approve", task_id, f"{kind}->{nxt}:{answer}")
+    print(f"{task_id}\t{nxt}")
+
+
+def cmd_reject(store: Store, task_id: str, answer: str) -> None:
+    store.ensure()
+    rows = store.tasks()
+    task, ref_gate = store.resolve_ref(task_id)
+    task_id = task["id"]
+    current = task["state"]
+    if current == "APPROVAL_PENDING":
+        kind = "plan"
+    elif current == "DELIVERY_READY":
+        kind = "delivery"
+    else:
+        fail(f"reject only from APPROVAL_PENDING or DELIVERY_READY (now {current})")
+    gate = store.open_gate(task_id, kind)
+    if gate is None:
+        fail(f"no open {kind} gate for {task_id}")
+    if ref_gate is not None and ref_gate["id"] != gate["id"]:
+        fail(f"gate {ref_gate['id']} is not the open {kind} gate for {task_id} ({gate['id']})")
+    check_answer("reject", answer)
+    gates = store.gates()
+    for row in gates:
+        if row["id"] == gate["id"]:
+            row["status"] = "resolved"
+            row["answer"] = answer
+            row["updated"] = now()
+    for row in rows:
+        if row["id"] == task_id:
+            row["state"] = "FAILED"
+            row["note"] = answer
+            row["updated"] = now()
+    store.save_gates(gates)
+    store.save_tasks(rows)
+    store.append_event("reject", task_id, f"{kind}:FAILED:{answer}")
+    print(f"{task_id}\tFAILED")
+
+
+def cmd_task_list(store: Store, state: str | None) -> None:
+    store.require_initialized()
+    for row in store.tasks():
+        if state and row["state"] != state:
+            continue
+        print(f"{row['id']}\t{row['state']}\t{row['title']}")
+
+
+def cmd_task_show(store: Store, task_id: str) -> None:
+    store.require_initialized()
+    task = store.get_task(task_id)
+    print(json.dumps(task, indent=2, sort_keys=True))
+    open_gates = [g for g in store.gates() if g["task_id"] == task_id and g["status"] == "open"]
+    if open_gates:
+        print("open_gates:")
+        for gate in open_gates:
+            print(f"  {gate['id']}\t{gate['kind']}\t{gate['question']}")
+
+
+def counts(tasks: list[dict[str, str]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for row in tasks:
+        out[row["state"]] = out.get(row["state"], 0) + 1
+    return out
+
+
+def cmd_report(store: Store, as_json: bool) -> None:
+    store.require_initialized()
+    tasks = store.tasks()
+    gates = [g for g in store.gates() if g["status"] == "open"]
+    events = store.events()[-10:]
+    payload = {
+        "store": str(store.root),
+        "counts": counts(tasks),
+        "open_gates": gates,
+        "recent_events": events,
+        "limits": (
+            "Records lifecycle and CLI approval only; does not schedule workers, "
+            "export OTel, or verify model-backed execution."
+        ),
+    }
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    c = payload["counts"]
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(c.items())) or "none"
+    print(f"store: {store.root}")
+    print(f"counts: {summary}")
+    print(f"open_gates: {len(gates)}")
+    for gate in gates:
+        print(f"  {gate['id']}\t{gate['task_id']}\t{gate['kind']}\t{gate['question']}")
+    print("recent_events:")
+    if not events:
+        print("  (none)")
+    for event in events:
+        print(f"  {event['ts']}\t{event['kind']}\t{event['task_id']}\t{event['detail']}")
+    print(f"limits: {payload['limits']}")
+
+
+def cmd_status(store: Store) -> None:
+    store.require_initialized()
+    c = counts(store.tasks())
+    open_n = sum(1 for g in store.gates() if g["status"] == "open")
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(c.items())) or "none"
+    print(f"counts {summary}; open_gates {open_n}")
+
+
+INBOX_TYPES = ("worker_started", "worker_progress", "worker_blocked", "worker_failed",
+               "worker_completed", "worker_cancelled", "review_requested", "review_passed",
+               "review_failed", "delivery_ready")
+INBOX_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+COMMIT_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+
+
+def inbox_json(record: dict | list) -> str:
+    return json.dumps(record, sort_keys=True, separators=(",", ":"))
+
+
+def valid_notice(record: dict) -> bool:
+    if record.keys() != {"event_id", "worker_id", "event_type", "message", "commit_sha"}:
+        return False
+    if not all(isinstance(record[k], str) and INBOX_ID.fullmatch(record[k])
+               for k in ("event_id", "worker_id")):
+        return False
+    if record["event_type"] not in INBOX_TYPES:
+        return False
+    sha = record["commit_sha"]
+    if sha is not None and (not isinstance(sha, str) or not COMMIT_SHA.fullmatch(sha)):
+        return False
+    message = record["message"]
+    if not isinstance(message, str) or not message.strip() or "\x00" in message:
+        return False
+    try:
+        return len(message.encode("utf-8")) <= 2048
+    except UnicodeEncodeError:
+        return False
+
+
+def inbox_state(store: Store) -> tuple[dict, set]:
+    notices = {}
+    acked = set()
+    for line, row in enumerate(store.events(), 2):
+        if row["kind"] not in ("inbox.emit", "inbox.ack"):
+            continue
+        raw = row["detail"]
+        try:
+            if row["kind"] == "inbox.ack":
+                event = notices.get(raw)
+                if event is None or raw in acked or row["task_id"] != event["task_id"]:
+                    raise ValueError("invalid acknowledgement")
+                acked.add(raw)
+                continue
+            if len(raw) > 16384:
+                raise ValueError("oversized record")
+            record = json.loads(raw)
+            if not isinstance(record, dict) or raw != inbox_json(record):
+                raise ValueError("invalid or noncanonical record")
+            version = record.pop("schema_version", None)
+            sequence = record.pop("sequence", None)
+            if type(version) is not int or version != 1 or not valid_notice(record):
+                raise ValueError("unsupported version or invalid fields")
+            if type(sequence) is not int or sequence != len(notices) + 1:
+                raise ValueError("nonconsecutive sequence")
+            ident = record["event_id"]
+            if ident in notices:
+                raise ValueError("duplicate event ID")
+            notices[ident] = {**record, "schema_version": 1, "task_id": row["task_id"],
+                              "timestamp": row["ts"], "sequence": sequence}
+        except (ValueError, RecursionError) as exc:
+            fail(f"corrupt inbox in {store.events_path} record {line}: {exc}; inspect the store before retrying")
+    return notices, acked
+
+
+def cmd_inbox(store: Store, args: argparse.Namespace) -> None:
+    store.require_initialized()
+    notices, acked = inbox_state(store)
+    if args.inbox_cmd == "pending":
+        if not 1 <= args.limit <= 100:
+            fail("inbox --limit must be between 1 and 100")
+        print(inbox_json([notice for ident, notice in notices.items() if ident not in acked][:args.limit]))
+        return
+    previous = notices.get(args.event_id)
+    if args.inbox_cmd == "ack":
+        if previous is None:
+            fail("unknown inbox event ID")
+        if args.event_id not in acked:
+            if '.' in previous['task_id'] and previous['task_id'] in flow.replay(store)[1]:
+                fail('managed notices require supervisor reconcile')
+            store.append_event("inbox.ack", previous["task_id"], args.event_id)
+        print(inbox_json({"event_id": args.event_id, "acknowledged": True}))
+        return
+    notice = {key: getattr(args, key) for key in ("event_id", "worker_id", "event_type", "message", "commit_sha")}
+    if not valid_notice(notice):
+        fail("invalid inbox notice: check identifiers, commit SHA and message (1-2048 UTF-8 bytes, no NUL)")
+    if args.event_id.startswith('supervisor-') and previous is None:
+        fail('reserved supervisor event ID prefix')
+    if previous is not None:
+        if previous["task_id"] != args.task_id or any(previous[key] != value for key, value in notice.items()):
+            fail("inbox event ID conflict; retry with the original fields or use a new event ID")
+    else:
+        if '.' not in args.task_id or args.task_id not in flow.replay(store)[1]:
+            store.get_task(args.task_id)
+        store.append_event("inbox.emit", args.task_id, inbox_json({
+            "schema_version": 1, "sequence": len(notices) + 1, **notice,
+        }))
+    print(inbox_json({"event_id": args.event_id, "sequence": previous["sequence"] if previous else len(notices) + 1}))
+
+
+# One canonical control surface. Each verb names an operation that already exists in
+# this file or in shipwright_flow; `factory` translates argv and then parses normally,
+# so there is exactly one implementation of every lifecycle step.
+FACTORY_COMMANDS = {
+    ("repo", "add"): ("repo", "add"),
+    ("repo", "refresh"): ("repo", "refresh"),
+    ("repo", "list"): ("repo", "list"),
+    ("repo", "show"): ("repo", "show"),
+    ("plan", "create"): ("mandate", "create"),
+    ("plan", "propose"): ("mandate", "propose"),
+    ("plan", "show"): ("mandate", "show"),
+    ("plan", "approve"): ("mandate", "approve-plan"),
+    ("run", "once"): ("supervisor", "run"),
+    ("run", "watch"): ("supervisor", "watch"),
+    ("run", "recover"): ("supervisor", "recover"),
+    ("run", "reconcile"): ("supervisor", "reconcile"),
+    ("run", "progress"): ("supervisor", "progress"),
+    ("run", "wait-open"): ("supervisor", "wait-open"),
+    ("run", "wait-resolve"): ("supervisor", "wait-resolve"),
+    ("run", "wait-transfer"): ("supervisor", "wait-transfer"),
+    ("run", "cancel"): ("supervisor", "cancel"),
+    ("run", "retry"): ("supervisor", "retry-blocked"),
+    ("worker", "list"): ("worker", "list"),
+    ("worker", "show"): ("worker", "show"),
+    ("worker", "confirm-stopped"): ("supervisor", "confirm-stopped"),
+    ("verify", "authorize"): ("supervisor", "authorize-tests"),
+    ("deliver", "prepare"): ("supervisor", "prepare-pr"),
+    ("deliver", "approve"): ("supervisor", "approve-delivery"),
+    ("deliver", "record"): ("supervisor", "record-pr"),
+    ("deliver", "monitor"): ("supervisor", "monitor-pr"),
+    ("deliver", "status"): ("supervisor", "delivery-status"),
+    ("inspect", "status"): ("supervisor", "status"),
+    ("inspect", "metrics"): ("metrics",),
+    ("inspect", "costs"): ("costs",),
+    ("inspect", "trace"): ("trace",),
+    ("inspect", "brief"): ("supervisor", "brief"),
+}
+
+FACTORY_VERBS = {
+    "repo": "add refresh list show",
+    "plan": "create propose show approve",
+    "run": "once watch recover reconcile progress wait-open wait-resolve wait-transfer cancel retry",
+    "worker": "list show confirm-stopped",
+    "verify": "authorize",
+    "deliver": "prepare approve record monitor status",
+    "inspect": "status metrics costs trace brief",
+}
+
+# The manual tracker predates the managed lifecycle. It keeps working and keeps its
+# exit codes; it only announces what to use instead.
+DEPRECATED_COMMANDS = {
+    "task": ("plan", "worker"),
+    "approve": ("plan approve", "deliver approve"),
+    "reject": ("run cancel",),
+    "report": ("inspect status", "inspect metrics"),
+    "status": ("inspect status",),
+}
+
+
+def deprecation(message: str) -> None:
+    # Silenced by any value except ""/"0"/"false"/"no"; the docs promise =1.
+    if os.environ.get("SHIPWRIGHT_NO_DEPRECATION", "").strip().lower() not in ("", "0", "false", "no"):
+        return
+    print(f"shipwright: {message}", file=sys.stderr)
+
+
+def canonicalise(argv: list[str]) -> list[str]:
+    """Rewrite `factory <group> <verb> ...` onto the operation it names.
+
+    The command is located positionally: a leading flag, or a value that happens to
+    spell `factory`, must never be mistaken for the subcommand.
+    """
+    at = 0
+    while at < len(argv) and argv[at].startswith("-"):
+        token = argv[at]
+        # argparse accepts prefixes, so `--sto X` is `--store X` and its value must be
+        # skipped too; `--store=X` is a single token.
+        at += 2 if len(token) > 2 and "--store".startswith(token) else 1
+    if at >= len(argv) or argv[at] != "factory":
+        return argv
+    rest = argv[at + 1:]
+    if not rest or rest[0] in ("-h", "--help"):
+        print("usage: shipwright factory <group> <verb> [options]")
+        print("groups: " + "; ".join(f"{group}: {verbs}" for group, verbs in FACTORY_VERBS.items()))
+        raise SystemExit(0)
+    group = rest[0]
+    if group.startswith("-"):
+        fail(f"global options must precede 'factory'; got {group!r}", 2)
+    if group not in FACTORY_VERBS:
+        fail(f"unknown factory group {group!r}; groups are {', '.join(FACTORY_VERBS)}", 2)
+    if len(rest) < 2 or rest[1] in ("-h", "--help"):
+        print(f"usage: shipwright factory {group} <verb> [options]")
+        print(f"verbs: {FACTORY_VERBS[group]}")
+        raise SystemExit(0)
+    verb = rest[1]
+    mapped = FACTORY_COMMANDS.get((group, verb))
+    if mapped is None:
+        fail(f"unknown verb {verb!r} for group {group!r}; verbs are {FACTORY_VERBS[group]}", 2)
+    return argv[:at] + list(mapped) + rest[2:]
+
+
+def _which(name):
+    return shutil.which(name)
+
+
+def doctor_report() -> dict:
+    """Environment and platform capability check. Never calls a provider or model."""
+    import platform
+    import shutil as _shutil
+
+    checks = []
+
+    def add(name, ok, detail, required=True):
+        checks.append({"check": name, "ok": bool(ok), "detail": detail, "required": required})
+
+    version = sys.version_info
+    add("python", version >= (3, 11), f"{platform.python_version()} (need >= 3.11)")
+    git = _which("git")
+    git_version = ""
+    if git:
+        try:
+            git_version = subprocess.run([git, "--version"], capture_output=True, text=True,
+                                         timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            git_version = "unreadable"
+    add("git", bool(git), git_version or "git not found on PATH")
+    bwrap = _which("bwrap")
+    add("bubblewrap", bool(bwrap),
+        (bwrap or "bwrap not found") + " - required to contain candidate tests", required=False)
+    pi = os.environ.get("SHIPWRIGHT_PI_BIN") or _which("pi")
+    add("pi-harness", bool(pi), pi or "pi not found (only needed for model-backed work)", required=False)
+    store = store_root(None)
+    try:
+        Path(store).expanduser().mkdir(parents=True, exist_ok=True)
+        probe = Path(store).expanduser() / ".doctor-probe"
+        probe.write_text("ok")
+        probe.unlink()
+        add("store", True, f"writable: {Path(store).expanduser()}")
+    except OSError as exc:
+        add("store", False, f"not writable: {exc}")
+    supported = sys.platform.startswith("linux")
+    add("platform", supported,
+        f"{sys.platform}: candidate-test containment is qualified on Linux only", required=False)
+    hints = {
+        "linux": "Linux: Bubblewrap containment is the qualified backend.",
+        "darwin": "macOS: candidate-test containment is NOT qualified; verification will refuse.",
+    }.get("darwin" if sys.platform == "darwin" else "linux", "Unsupported platform for containment.")
+    failed = [c["check"] for c in checks if c["required"] and not c["ok"]]
+    return {"checks": checks, "ok": not failed, "failed": failed, "platform_hint": hints,
+            "network": "none", "model_calls": "none"}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="shipwright", description=__doc__)
+    parser.add_argument("--store", help="store directory (default: $SHIPWRIGHT_STORE or ./.shipwright)")
+    parser.add_argument("--require-containment", action="store_true",
+                        help="refuse execution unless an OS containment adapter is qualified")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init", help="create an empty local store")
+    sub.add_parser("doctor", help="check the environment and platform capability (no network, no model calls)")
+
+    task = sub.add_parser("task", help="task lifecycle commands")
+    task_sub = task.add_subparsers(dest="task_cmd", required=True)
+    create = task_sub.add_parser("create", help="create CREATED task")
+    create.add_argument("title")
+    create.add_argument("--id")
+    listed = task_sub.add_parser("list", help="list tasks")
+    listed.add_argument("--state", choices=STATES)
+    show = task_sub.add_parser("show", help="show one task")
+    show.add_argument("id")
+    setter = task_sub.add_parser("set", help="transition task state")
+    setter.add_argument("id")
+    setter.add_argument("state", choices=STATES)
+    setter.add_argument("--evidence", default=None)
+    setter.add_argument("--note", default=None)
+    setter.add_argument("--force", action="store_true", help="bypass transition/approval rules")
+
+    approve = sub.add_parser("approve", help="resolve plan/delivery gate and advance")
+    approve.add_argument("id", help="task id, or the gate id shown by task show / report")
+    approve.add_argument("--answer", default="approve")
+    approve.add_argument("--evidence", default=None, help="set evidence before COMPLETED")
+
+    reject = sub.add_parser("reject", help="resolve gate and mark FAILED")
+    reject.add_argument("id", help="task id, or the gate id shown by task show / report")
+    reject.add_argument("--answer", default="reject")
+
+    report = sub.add_parser("report", help="observability-style execution report (local store)")
+    report.add_argument("--json", action="store_true")
+    sub.add_parser("status", help="one-line counts")
+
+    inbox = sub.add_parser("inbox", help="durable supervisor handoff notices (JSON)")
+    commands = inbox.add_subparsers(dest="inbox_cmd", required=True)
+    emit = commands.add_parser("emit", help="record an actionable worker notice")
+    emit.add_argument("task_id")
+    emit.add_argument("event_id", help="stable ID: reuse it when retrying this notice")
+    emit.add_argument("worker_id")
+    emit.add_argument("event_type", choices=INBOX_TYPES)
+    emit.add_argument("message")
+    emit.add_argument("--commit-sha")
+    pending = commands.add_parser("pending", help="list unacknowledged notices, oldest first")
+    pending.add_argument("--limit", type=int, default=50)
+    commands.add_parser("ack", help="acknowledge exactly one handled notice").add_argument("event_id")
+    flow.configure(sub)
+    return parser
+
+
+def dispatch(store: Store, args: argparse.Namespace) -> None:
+    if args.cmd == "init":
+        cmd_init(store)
+    elif args.cmd == "task":
+        if args.task_cmd == "create":
+            cmd_task_create(store, args.title, args.id)
+        elif args.task_cmd == "list":
+            cmd_task_list(store, args.state)
+        elif args.task_cmd == "show":
+            cmd_task_show(store, args.id)
+        elif args.task_cmd == "set":
+            cmd_task_set(store, args.id, args.state, args.evidence, args.note, args.force)
+        else:
+            fail("unknown task command")
+    elif args.cmd == "approve":
+        cmd_approve(store, args.id, args.answer, args.evidence)
+    elif args.cmd == "reject":
+        cmd_reject(store, args.id, args.answer)
+    elif args.cmd == "report":
+        cmd_report(store, args.json)
+    elif args.cmd == "status":
+        cmd_status(store)
+    elif args.cmd == "inbox":
+        cmd_inbox(store, args)
+    else:
+        fail("unknown command")
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = canonicalise(list(sys.argv[1:] if argv is None else argv))
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd in DEPRECATED_COMMANDS:
+        replacements = DEPRECATED_COMMANDS[args.cmd]
+        deprecation(f"'{args.cmd}' is deprecated: it belongs to the manual tracker, which "
+                    f"the managed lifecycle supersedes; use 'shipwright factory {replacements[0]}'"
+                    + (f" or 'shipwright factory {replacements[1]}'" if len(replacements) > 1 else "")
+                    + " (docs/pi-software-factory/operations/COMMANDS.md)")
+    if args.cmd == "doctor":
+        print(json.dumps(doctor_report(), indent=2, sort_keys=True))
+        return
+    if args.require_containment:
+        fail("required OS containment is unavailable; no execution was started")
+    store = Store(store_root(args.store))
+    if args.cmd in flow.COMMANDS:
+        try:
+            print(flow.json_text(flow.command(store, args, inbox_state)))
+        except (flow.FlowError, StoreRefusal) as exc:
+            fail(str(exc))
+        return
+    # One store-wide lock per command: reads included, so a reader never sees a
+    # half-applied transition across tasks.tsv, gates.tsv and events.tsv.
+    read_only = args.cmd in ("status", "report") or (
+        args.cmd == "task" and args.task_cmd in ("list", "show")
+    ) or (args.cmd == "inbox" and args.inbox_cmd == "pending")
+    # Buffer output until the batch is committed, so a failed commit never prints
+    # the success line the operator would otherwise believe.
+    out = io.StringIO()
+    try:
+        with redirect_stdout(out):
+            with store.transaction(read_only=read_only):
+                dispatch(store, args)
+    except (StoreRefusal, flow.FlowError) as exc:
+        # Every known path turns a refusal into a message with the right commit
+        # outcome; this is the backstop so a future one cannot become a traceback.
+        fail(f"store {store.root}: {exc}")
+    sys.stdout.write(out.getvalue())
+    sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

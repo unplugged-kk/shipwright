@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: offline suite (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: compile
+        run: python -m compileall -q factory tools
+      - name: import boundaries
+        run: python -B factory/check_imports.py
+      - name: unit, scheduler, worker, evidence, repo, cli, provider suites
+        run: |
+          for t in evidence repos providers quota inbox telemetry; do
+            echo "== $t"; python -B factory/test-shipwright-$t.py
+          done
+      - name: scheduler and worker suites
+        run: |
+          python -B factory/test-shipwright-scheduler.py
+          python -B factory/test-shipwright-workers.py
+          python -B factory/test-shipwright-cli.py
+      - name: documentation links
+        run: python -B tools/check_docs.py
+      - name: doctor (no network, no model calls)
+        run: ./bin/shipwright doctor
+
+  sandbox:
+    name: candidate-test containment (linux, bubblewrap)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: install bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: containment tests
+        run: python -B factory/test-shipwright-sandbox.py
+      - name: journal fault injection
+        run: |
+          mkdir -p /tmp/jf
+          python -B factory/test-shipwright-journal-faults.py factory/shipwright /tmp/jf
+
+  mutants:
+    name: mutation coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: mutation tests
+        run: cd factory && python -B test-shipwright-mutations.py

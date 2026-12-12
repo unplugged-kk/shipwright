@@ -1,0 +1,6 @@
+#!/bin/sh
+# Shipwright CLI entry point. The implementation lives in factory/ and uses only
+# the Python standard library, so this shim just resolves the path and execs it.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec "${PYTHON:-python3}" "$root/factory/shipwright" "$@"
