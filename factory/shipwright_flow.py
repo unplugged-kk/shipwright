@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Bounded supervisor commands over the factory's existing journal and lock."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Shipwright control-plane CLI: task lifecycle, approval gates, reports.
 
 This records manual tasks and managed mandates under a local store. The managed
@@ -1259,10 +1260,9 @@ FACTORY_VERBS = {
     "inspect": "status metrics costs trace brief",
 }
 
-# The manual tracker predates the managed lifecycle. It keeps working and keeps its
-# exit codes; it only announces what to use instead.
-# The manual tracker predates the managed lifecycle. These commands keep working and
-# warn once, naming the managed replacement. `SHIPWRIGHT_NO_DEPRECATION=1` silences them.
+# The manual tracker predates the managed lifecycle. These commands keep working and keep
+# their exit codes; they warn once, naming the managed replacement.
+# `SHIPWRIGHT_NO_DEPRECATION=1` silences the warning.
 DEPRECATED_COMMANDS = {
     "task": ("plan", "worker"),
     "approve": ("plan approve", "deliver approve"),

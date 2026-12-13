@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Offline telemetry contract tests; no collector or provider required."""
 import json
 from pathlib import Path

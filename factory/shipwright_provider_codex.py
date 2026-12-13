@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """OpenAI Codex provider adapter for the factory routing core.
 
 Implements the adapter contract in `shipwright_providers.py` for the

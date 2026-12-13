@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Execution-security regressions: hardened host Git everywhere, real containment on Linux.
 
 The containment probes run model-written-style test code through the factory's own

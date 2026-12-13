@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Hermetic tests for the factory worker adapter (no models, no network).
 
 A stub `pi` stands in for the runtime: it records its argv and emits the same

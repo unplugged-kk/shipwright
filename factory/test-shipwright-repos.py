@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """M2 minimum onboarding registry: registration validates the profile, not just the path."""
 import json
 import os

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Opt-in exact-route smoke test. Never called by ordinary CI."""
 import json
 import os

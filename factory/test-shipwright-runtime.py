@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Optional Pi runtime integration for the factory worker adapter.
 
 Uses the installed Pi binary, a temporary HOME and agent directory, an isolated

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """M1b: one canonical control surface, with the manual tracker kept compatible.
 
 Every `factory` verb is a translation of an operation that already exists, so the

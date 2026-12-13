@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic fault injection for the shipwright journal.
 
 Some failure paths cannot be reached by arranging the filesystem: on POSIX,

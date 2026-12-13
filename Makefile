@@ -3,7 +3,7 @@ PYTHON ?= python3
 FACTORY := factory
 PY := $(PYTHON) -B
 
-.PHONY: help doctor imports test test-fast check sandbox mutations journal-faults docs clean
+.PHONY: help doctor imports test test-fast check sandbox mutations journal-faults runtime model-smoke docs clean
 
 help:  ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -27,6 +27,13 @@ sandbox:  ## candidate-test containment tests (Linux + Bubblewrap)
 
 mutations:  ## verify the suite catches 8 injected defects
 	@cd $(FACTORY) && $(PY) test-shipwright-mutations.py
+
+runtime:  ## harness/runtime integration with offline loopback fixtures
+	@$(PY) $(FACTORY)/test-shipwright-runtime.py
+
+model-smoke:  ## OPT-IN live model smoke test; costs money, never run by CI
+	@test -n "$$SHIPWRIGHT_LIVE_SMOKE" || { echo "refusing: set SHIPWRIGHT_LIVE_SMOKE=1 and a verified route"; exit 2; }
+	@$(PY) $(FACTORY)/test-shipwright-model-smoke.py
 
 journal-faults:  ## journal fault injection
 	@rm -rf /tmp/shipwright-jf && mkdir -p /tmp/shipwright-jf && \

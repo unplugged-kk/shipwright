@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Verify targeted contract tests kill specific guard mutations in disposable copies."""
 from pathlib import Path
 import shutil

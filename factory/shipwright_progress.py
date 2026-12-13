@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Passive sampling of Pi's documented, one-shot JSONL stream."""
 import json
 import os

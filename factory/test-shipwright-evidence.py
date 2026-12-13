@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Hermetic tests for commit-bound verification evidence and review verdicts.
 
 Every test builds a throwaway Git repository and worktree: no network, no model,

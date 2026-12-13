@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Hermetic tests for the pre-dispatch subscription guards.
 
 

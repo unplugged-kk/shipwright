@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Factory worker adapter: dedicated worktree allocation and bounded Pi execution.
 
 This module does not own factory state. The caller reserves durable ownership

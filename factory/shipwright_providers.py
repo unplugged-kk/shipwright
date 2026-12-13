@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Provider-neutral routing core: contract, registry, policy engine, dispatch guard.
 
 The factory core knows nothing about a vendor. It knows about *routes*: a role

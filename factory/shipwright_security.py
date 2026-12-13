@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Execution security for the factory: hardened host Git and a sandboxed test runner.
 
 Model-written candidate code runs only when the factory executes approved test

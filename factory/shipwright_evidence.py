@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Commit-bound verification evidence and review-verdict validation.
 
 Pure companion to `scripts/shipwright`: no store access, no locking, no state

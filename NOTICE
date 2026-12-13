@@ -14,6 +14,18 @@ under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
+Third-party attribution
+-----------------------
+The Command Code provider adapter's endpoint and response shapes were informed by
+observing the third-party `pi-commandcode-provider` package. No source code, text or
+asset from that package is copied into, vendored in, or redistributed with this
+project; the adapter is an independent implementation of a documented protocol, and
+all of its parsing and policy live in factory/shipwright_quota.py and
+factory/shipwright_providers.py under this project's license.
+
+Agent harness executables (Pi by default) and the provider CLIs are separate programs
+that Shipwright invokes and does not distribute.
+
 Third-party dependencies
 ------------------------
 Shipwright's runtime and test code use only the Python standard library, so the

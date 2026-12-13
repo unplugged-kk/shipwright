@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Keep the CLI -> flow -> worker/evidence imports acyclic and adapters independent."""
 import ast
 from pathlib import Path

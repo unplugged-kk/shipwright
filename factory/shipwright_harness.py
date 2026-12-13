@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The supported Pi harness launch contract. No billing or isolation authority."""
 import os
 

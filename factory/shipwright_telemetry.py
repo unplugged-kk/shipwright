@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Read-only OTLP/JSON projection. No exporter, collector, or execution authority."""
 from datetime import datetime
 import hashlib
